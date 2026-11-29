@@ -16,6 +16,8 @@ import {
   DollarSign,
   Maximize2,
   Eye,
+  Pencil,
+  XCircle,
 } from "lucide-react";
 import { OrderDetail, OrderImage, OrderItemDetail } from "@/lib/types";
 import { formatCurrency, formatDate, mediaUrl } from "@/lib/format";
@@ -23,9 +25,10 @@ import { ImageLightboxModal } from "@/components/ui/ImageLightboxModal";
 
 interface ClientOrderPortalViewProps {
   order: OrderDetail;
+  canEdit?: boolean;
 }
 
-export function ClientOrderPortalView({ order }: ClientOrderPortalViewProps) {
+export function ClientOrderPortalView({ order, canEdit = false }: ClientOrderPortalViewProps) {
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState(0);
 
@@ -162,8 +165,17 @@ export function ClientOrderPortalView({ order }: ClientOrderPortalViewProps) {
           </div>
         </div>
 
-        {/* Action Button */}
-        <div>
+        {/* Action Buttons */}
+        <div className="flex flex-wrap items-center gap-2">
+          {canEdit && order.approval_status === "pending_approval" && (
+            <Link
+              href={`/orders/${order.id}?edit=true`}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-primary-300 bg-primary-50 px-4 py-2.5 text-xs font-bold text-primary-800 transition hover:bg-primary-100 shadow-xs"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              Edit Request
+            </Link>
+          )}
           <Link
             href={`/orders/${order.id}/print`}
             target="_blank"
@@ -174,6 +186,42 @@ export function ClientOrderPortalView({ order }: ClientOrderPortalViewProps) {
           </Link>
         </div>
       </div>
+
+      {/* Client Order Request Approval Banner */}
+      {order.approval_status === "pending_approval" && (
+        <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50/80 px-5 py-4 text-xs text-amber-950 shadow-2xs">
+          <Clock className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+          <div className="flex-1">
+            <p className="font-bold text-sm text-amber-900">
+              Awaiting Admin Confirmation
+            </p>
+            <p className="mt-0.5 text-amber-800">
+              Your order request has been sent to our team. Final pricing and production status will update once our Admin accepts this order.
+              {canEdit ? " You can still edit your order details while it is pending approval." : ""}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {order.approval_status === "rejected" && (
+        <div className="flex items-start gap-3 rounded-2xl border border-rose-200 bg-rose-50/80 px-5 py-4 text-xs text-rose-950 shadow-2xs">
+          <XCircle className="h-5 w-5 text-rose-600 shrink-0 mt-0.5" />
+          <div className="flex-1">
+            <p className="font-bold text-sm text-rose-900">
+              Order Request Declined
+            </p>
+            {order.rejection_reason ? (
+              <p className="mt-0.5 text-rose-800">
+                <strong>Reason:</strong> {order.rejection_reason}
+              </p>
+            ) : (
+              <p className="mt-0.5 text-rose-800">
+                Please contact our team for further details.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Visual Milestone Tracker */}
       <div className="rounded-2xl border border-line bg-surface p-6 shadow-sm">

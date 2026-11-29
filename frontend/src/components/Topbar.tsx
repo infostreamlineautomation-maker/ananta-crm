@@ -14,6 +14,7 @@ import {
   Package,
   Truck,
   FolderKanban,
+  ClipboardCheck,
   FileText,
   Calculator,
   BarChart3,
@@ -55,6 +56,9 @@ function timeAgo(iso: string): string {
 function getRouteInfo(pathname: string) {
   if (pathname === "/" || pathname === "/dashboard") {
     return { title: "Dashboard", group: null, parent: null, parentHref: null, icon: LayoutDashboard };
+  }
+  if (pathname.startsWith("/order-requests")) {
+    return { title: "Client Order Requests", group: "Work", parent: null, parentHref: null, icon: ClipboardCheck };
   }
   if (pathname.startsWith("/orders")) {
     if (pathname === "/orders/new") {
@@ -122,7 +126,7 @@ function getRouteInfo(pathname: string) {
 export function Topbar() {
   const router = useRouter();
   const pathname = usePathname();
-  const { user, can, logout } = useAuth();
+  const { user, can, logout, isClientUser } = useAuth();
   const { isCollapsed, toggleSidebar } = useSidebar();
   const [notifOpen, setNotifOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -162,6 +166,10 @@ export function Topbar() {
   function handleNotificationClick(n: Notification) {
     if (!n.is_read) markRead(n);
     setNotifOpen(false);
+    if (n.event_type === "client_order_requested" && !isClientUser) {
+      router.push(n.order ? `/order-requests?highlight=${n.order}` : "/order-requests");
+      return;
+    }
     if (n.order) {
       router.push(`/orders/${n.order}`);
       return;

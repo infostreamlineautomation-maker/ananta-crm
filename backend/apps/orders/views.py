@@ -1,13 +1,16 @@
 from decimal import Decimal
 from django.db import models as db_models
+from django.utils import timezone
 import django_filters
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
+from apps.accounts.permissions import has_permission
 from apps.core.filters import CRMOrderingFilter, DynamicQueryFilterBackend
-from apps.core.modules import ORDERS
+from apps.core.modules import ADD, EDIT, ORDERS
 from apps.core.numbering import next_number
 from apps.core.viewsets import ModuleViewSet
 
@@ -24,7 +27,35 @@ class OrderImageViewSet(ModelViewSet):
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        return OrderImage.objects.filter(order__organization=self.request.organization)
+        qs = OrderImage.objects.filter(order__organization=self.request.organization)
+        user = self.request.user
+        if getattr(user, "is_portal_client", False):
+            client = getattr(user, "linked_client", None)
+            if not client:
+                return qs.none()
+            return qs.filter(order__client=client)
+        return qs
+
+    def perform_create(self, serializer):
+        order = serializer.validated_data.get("order")
+        user = self.request.user
+        if getattr(user, "is_portal_client", False):
+            if not (has_permission(user, ORDERS, ADD) or has_permission(user, ORDERS, EDIT)):
+                raise PermissionDenied("You do not have permission to upload images.")
+            if not order or order.client_id != getattr(user, "linked_client_id", None):
+                raise PermissionDenied("You can only upload images to your own order requests.")
+            if order.approval_status != Order.APPROVAL_PENDING:
+                raise PermissionDenied("Images cannot be modified once an order is accepted or declined.")
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        user = self.request.user
+        if getattr(user, "is_portal_client", False):
+            if not has_permission(user, ORDERS, EDIT):
+                raise PermissionDenied("You do not have permission to delete images.")
+            if instance.order.client_id != getattr(user, "linked_client_id", None) or instance.order.approval_status != Order.APPROVAL_PENDING:
+                raise PermissionDenied("Images cannot be modified once an order is accepted or declined.")
+        instance.delete()
 
 
 def can_view_all_orders(user) -> bool:
@@ -108,6 +139,8 @@ class OrderFilter(django_filters.FilterSet):
             "currency_code",
             "delivery_status",
             "payment_status",
+            "approval_status",
+            "submitted_by_client",
             "client",
             "client__company",
             "supplier",
@@ -159,12 +192,20 @@ class OrderViewSet(ModuleViewSet):
     search_fields = ["order_no", "description", "client__client_name", "client__company__company_name", "items__product__product_name", "project_title"]
 
     def check_permissions(self, request):
+        if getattr(self, "action", None) in ("accept", "reject"):
+            if not request.user or not request.user.is_authenticated:
+                self.permission_denied(request)
+            if getattr(request.user, "is_portal_client", False):
+                self.permission_denied(request, message="Client portal users cannot approve or decline orders.")
+            from apps.core.modules import SUBMIT
+            if not (request.user.is_superuser or has_permission(request.user, ORDERS, EDIT) or has_permission(request.user, ORDERS, SUBMIT)):
+                self.permission_denied(request, message="You do not have permission to review order requests.")
+            return
+
         super().check_permissions(request)
         if getattr(request.user, "is_portal_client", False):
-            if request.method in ["PUT", "PATCH", "DELETE"]:
-                self.permission_denied(request, message="Client portal users cannot modify or delete orders directly.")
-            if request.method == "POST":
-                self.permission_denied(request, message="Client portal users cannot create orders directly.")
+            if request.method == "DELETE":
+                self.permission_denied(request, message="Client portal users cannot delete orders directly.")
 
     def get_queryset(self):
         due_expr = db_models.functions.Greatest(
@@ -175,7 +216,7 @@ class OrderViewSet(ModuleViewSet):
         qs = Order.objects.filter(organization=self.request.organization).annotate(
             annotated_due_amount=due_expr,
         ).select_related(
-            "client", "client__company", "supplier", "project", "created_by"
+            "client", "client__company", "supplier", "project", "created_by", "approved_by"
         ).prefetch_related("items__product", "images")
         has_project = self.request.query_params.get("has_project")
         if has_project == "true":
@@ -190,13 +231,23 @@ class OrderViewSet(ModuleViewSet):
                 return qs.none()
             return qs.filter(client=client)
 
-        if can_view_all_orders(user):
-            return qs
-        return qs.filter(
-            db_models.Q(created_by=user)
-            | db_models.Q(is_visible_to_staff=True, created_by__is_superuser=True)
-            | db_models.Q(is_visible_to_staff=True, created_by__role__name="Admin")
-        )
+        if not can_view_all_orders(user):
+            qs = qs.filter(
+                db_models.Q(created_by=user)
+                | db_models.Q(is_visible_to_staff=True, created_by__is_superuser=True)
+                | db_models.Q(is_visible_to_staff=True, created_by__role__name="Admin")
+            )
+
+        # Keep main Projects (/orders) clean: only show approved orders by default.
+        # Admin Order Requests page passes ?scope=requests (or explicit ?approval_status=...).
+        if getattr(self, "action", None) == "list":
+            scope = self.request.query_params.get("scope")
+            approval_param = self.request.query_params.get("approval_status")
+            if scope == "requests":
+                qs = qs.filter(submitted_by_client=True)
+            elif not approval_param:
+                qs = qs.filter(approval_status=Order.APPROVAL_APPROVED)
+        return qs
 
     def list(self, request, *args, **kwargs):
         queryset = self.filter_queryset(self.get_queryset())
@@ -288,6 +339,23 @@ class OrderViewSet(ModuleViewSet):
             "has_foreign_currency": has_foreign,
         }
 
+        request_counts = None
+        if org and not getattr(self.request.user, "is_portal_client", False):
+            agg = Order.objects.filter(organization=org, submitted_by_client=True).aggregate(
+                rejected=db_models.Count("id", filter=db_models.Q(approval_status=Order.APPROVAL_REJECTED)),
+                approved=db_models.Count("id", filter=db_models.Q(approval_status=Order.APPROVAL_APPROVED)),
+            )
+            pending_approval_count = Order.objects.filter(
+                organization=org, approval_status=Order.APPROVAL_PENDING
+            ).count()
+            request_counts = {
+                "pending": pending_approval_count,
+                "rejected": agg["rejected"] or 0,
+                "approved": agg["approved"] or 0,
+            }
+        else:
+            pending_approval_count = 0
+
         page = self.paginate_queryset(queryset)
         if page is not None:
             serializer = self.get_serializer(page, many=True)
@@ -297,24 +365,41 @@ class OrderViewSet(ModuleViewSet):
             response.data["total_due_amount"] = str(round(converted_due, 2))
             response.data["currency_totals"] = currency_totals
             response.data["converted_totals"] = converted_totals
+            response.data["pending_approval_count"] = pending_approval_count
+            if request_counts is not None:
+                response.data["request_counts"] = request_counts
             return response
 
         serializer = self.get_serializer(queryset, many=True)
-        return Response({
+        payload = {
             "results": serializer.data,
             "total_grand_total": str(round(converted_grand, 2)),
             "total_paid_amount": str(round(converted_paid, 2)),
             "total_due_amount": str(round(converted_due, 2)),
             "currency_totals": currency_totals,
             "converted_totals": converted_totals,
-        })
+            "pending_approval_count": pending_approval_count,
+        }
+        if request_counts is not None:
+            payload["request_counts"] = request_counts
+        return Response(payload)
 
     def perform_create(self, serializer):
         extra = {}
+        is_portal = getattr(self.request.user, "is_portal_client", False)
         if hasattr(Order, "created_by"):
             extra["created_by"] = self.request.user
-        if hasattr(Order, "organization_id") and getattr(self.request, "organization", None):
+        if is_portal:
+            linked_client = getattr(self.request.user, "linked_client", None)
+            if not linked_client:
+                raise PermissionDenied("Your portal account must be linked to a client profile before placing orders.")
+            extra["client"] = linked_client
+            extra["organization"] = linked_client.organization
+            extra["approval_status"] = Order.APPROVAL_PENDING
+            extra["submitted_by_client"] = True
+        elif hasattr(Order, "organization_id") and getattr(self.request, "organization", None):
             extra["organization"] = self.request.organization
+
         order = serializer.save(**extra)
         from apps.core.models import ActivityLog
 
@@ -323,43 +408,75 @@ class OrderViewSet(ModuleViewSet):
                 user=self.request.user,
                 module="orders",
                 object_id=str(order.id),
-                action="created",
-                details=f"Order {order.order_no} created for {order.client.client_name if order.client else 'Client'} (Total: {order.currency_code} {order.grand_total:,.2f})",
+                action="client_requested" if is_portal else "created",
+                details=(
+                    f"Client portal order request {order.order_no} submitted by {self.request.user.username} — awaiting Admin approval"
+                    if is_portal
+                    else f"Order {order.order_no} created for {order.client.client_name if order.client else 'Client'} (Total: {order.currency_code} {order.grand_total:,.2f})"
+                ),
             )
         except Exception:
             pass
 
-        org = self.request.organization
-        if org and org.notify_on_new_order:
+        org = order.organization or getattr(self.request, "organization", None)
+        if org and (is_portal or org.notify_on_new_order):
             try:
                 from apps.organizations.mailer import send_admin_alert
                 action_url = f"{self.request.scheme}://{self.request.get_host()}/orders/{order.id}"
                 creator_name = self.request.user.get_full_name() or self.request.user.username
                 client_name = order.client.client_name if order.client else "Walk-in / None"
-                send_admin_alert(
-                    org=org,
-                    subject=f"New Order Booked: {order.order_no} ({client_name})",
-                    heading=f"New Order Created: {order.order_no}",
-                    details_table={
-                        "Order Number": order.order_no,
-                        "Client": client_name,
-                        "Date": str(order.date),
-                        "Grand Total": f"{order.grand_total} {order.currency_code or org.default_currency_code}",
-                        "Delivery Status": order.delivery_status.replace("_", " ").title(),
-                        "Payment Status": order.payment_status.replace("_", " ").title(),
-                        "Booked By": creator_name,
-                    },
-                    action_url=action_url,
-                    action_label="View Order in CRM",
-                    user=self.request.user,
-                    client=order.client,
-                    order=order,
-                )
+                if is_portal:
+                    send_admin_alert(
+                        org=org,
+                        subject=f"New Client Order Request: {order.order_no} ({client_name})",
+                        heading=f"Client Order Request Awaiting Approval: {order.order_no}",
+                        details_table={
+                            "Order Number": order.order_no,
+                            "Client": client_name,
+                            "Project / Title": order.project_title or "—",
+                            "Date": str(order.date),
+                            "Requested Qty": str(order.items.first().qty if order.items.exists() else "—"),
+                            "Submitted By": creator_name,
+                        },
+                        action_url=action_url,
+                        action_label="Review & Accept Order",
+                        user=self.request.user,
+                        client=order.client,
+                        order=order,
+                    )
+                else:
+                    send_admin_alert(
+                        org=org,
+                        subject=f"New Order Booked: {order.order_no} ({client_name})",
+                        heading=f"New Order Created: {order.order_no}",
+                        details_table={
+                            "Order Number": order.order_no,
+                            "Client": client_name,
+                            "Date": str(order.date),
+                            "Grand Total": f"{order.grand_total} {order.currency_code or org.default_currency_code}",
+                            "Delivery Status": order.delivery_status.replace("_", " ").title(),
+                            "Payment Status": order.payment_status.replace("_", " ").title(),
+                            "Booked By": creator_name,
+                        },
+                        action_url=action_url,
+                        action_label="View Order in CRM",
+                        user=self.request.user,
+                        client=order.client,
+                        order=order,
+                    )
             except Exception:
                 pass
 
     def perform_update(self, serializer):
         prev_instance = self.get_object()
+        if getattr(self.request.user, "is_portal_client", False):
+            if (
+                prev_instance.client_id != getattr(self.request.user, "linked_client_id", None)
+                or not prev_instance.submitted_by_client
+                or prev_instance.approval_status != Order.APPROVAL_PENDING
+            ):
+                raise PermissionDenied("Once an order request has been accepted or declined, it can no longer be edited from the portal.")
+
         prev_payment_status = prev_instance.payment_status
         prev_delivery_status = prev_instance.delivery_status
         prev_paid_amount = prev_instance.paid_amount
@@ -469,6 +586,140 @@ class OrderViewSet(ModuleViewSet):
                 )
         except Exception:
             pass
+
+    @action(detail=True, methods=["post"])
+    def accept(self, request, pk=None):
+        """Accept/approve a client-submitted order request, promote temporary REQ-...
+        number to official project number, and optionally set pricing/supplier/status."""
+        from apps.core.numbering import next_number
+        from apps.suppliers.models import Supplier
+
+        order = self.get_object()
+        prev_order_no = order.order_no
+
+        order.approval_status = Order.APPROVAL_APPROVED
+        order.approved_by = request.user
+        order.approved_at = timezone.now()
+        order.rejection_reason = ""
+
+        if order.order_no.startswith("REQ-"):
+            order.order_no = next_number(
+                order.organization, getattr(order.organization, "order_prefix", "AG/")
+            )
+
+        next_delivery = request.data.get("delivery_status")
+        valid_delivery = {choice[0] for choice in Order.DELIVERY_STATUS_CHOICES}
+        if next_delivery in valid_delivery:
+            order.delivery_status = next_delivery
+        elif request.data.get("start_production"):
+            order.delivery_status = Order.IN_PROCESS
+
+        if "tax_percent" in request.data and request.data.get("tax_percent") not in (None, ""):
+            try:
+                order.tax_percent = Decimal(str(request.data.get("tax_percent")))
+            except Exception:
+                return Response({"detail": "Invalid tax_percent value."}, status=400)
+
+        if "supplier" in request.data:
+            sup_val = request.data.get("supplier")
+            if sup_val in (None, ""):
+                order.supplier = None
+            else:
+                sup = Supplier.objects.filter(id=sup_val, organization=order.organization).first()
+                if not sup:
+                    return Response({"detail": "Invalid supplier for this organization."}, status=400)
+                order.supplier = sup
+
+        rate_val = request.data.get("rate")
+        if rate_val not in (None, ""):
+            try:
+                new_rate = Decimal(str(rate_val))
+            except Exception:
+                return Response({"detail": "Invalid unit rate value."}, status=400)
+            order.items.update(rate=new_rate)
+
+        order.updated_by = request.user
+        order.save(update_fields=[
+            "order_no",
+            "approval_status",
+            "approved_by",
+            "approved_at",
+            "rejection_reason",
+            "delivery_status",
+            "tax_percent",
+            "supplier",
+            "updated_by",
+            "updated_at",
+        ])
+        order.recalc_totals()
+
+        from apps.core.models import ActivityLog
+        from apps.notifications.models import Notification
+
+        try:
+            approver_name = request.user.get_full_name() or request.user.username
+            detail_msg = (
+                f"Order request {prev_order_no} accepted as {order.order_no} by {approver_name}"
+                if prev_order_no != order.order_no
+                else f"Order request {order.order_no} accepted by {approver_name}"
+            )
+            ActivityLog.objects.create(
+                user=request.user,
+                module="orders",
+                object_id=str(order.id),
+                action="approved",
+                details=detail_msg,
+            )
+            Notification.objects.create(
+                organization=order.organization,
+                event_type=Notification.ORDER_APPROVED,
+                title=f"Order {order.order_no} Accepted",
+                message=f"Your order request ({prev_order_no}) has been confirmed as {order.order_no} by {approver_name}.",
+                order=order,
+            )
+        except Exception:
+            pass
+
+        return Response(self.get_serializer(order).data)
+
+    @action(detail=True, methods=["post"])
+    def reject(self, request, pk=None):
+        """Decline a client-submitted order request with a reason."""
+        order = self.get_object()
+        reason = (request.data.get("reason") or request.data.get("notes") or "").strip()
+        if not reason:
+            return Response({"detail": "Please provide a reason for declining this order request."}, status=400)
+
+        order.approval_status = Order.APPROVAL_REJECTED
+        order.rejection_reason = reason
+        order.approved_by = request.user
+        order.approved_at = timezone.now()
+        order.updated_by = request.user
+        order.save(update_fields=["approval_status", "rejection_reason", "approved_by", "approved_at", "updated_by", "updated_at"])
+
+        from apps.core.models import ActivityLog
+        from apps.notifications.models import Notification
+
+        try:
+            reviewer_name = request.user.get_full_name() or request.user.username
+            ActivityLog.objects.create(
+                user=request.user,
+                module="orders",
+                object_id=str(order.id),
+                action="rejected",
+                details=f"Order request {order.order_no} declined by {reviewer_name}: {reason}",
+            )
+            Notification.objects.create(
+                organization=order.organization,
+                event_type=Notification.ORDER_REJECTED,
+                title=f"Order {order.order_no} Declined",
+                message=reason[:490],
+                order=order,
+            )
+        except Exception:
+            pass
+
+        return Response(self.get_serializer(order).data)
 
     @action(detail=True, methods=["get"])
     def timeline(self, request, pk=None):

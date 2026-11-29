@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { resolveRedirect, consumeJustCreated, clearCreationOrigin } from "@/lib/creation-redirect";
-import { Copy, MessageSquare, Pencil, Plus, Printer, RefreshCw, Trash2, X, Maximize2, Minimize2, Expand, Minus } from "lucide-react";
+import { CheckCircle2, Clock, Copy, MessageSquare, Pencil, Plus, Printer, RefreshCw, Trash2, X, XCircle, Maximize2, Minimize2, Expand, Minus } from "lucide-react";
 import clsx from "clsx";
 import { useAuth } from "@/lib/auth-context";
 import { apiFetch, ApiError } from "@/lib/api";
@@ -38,10 +38,12 @@ export function OrderForm({
   order,
   initialProjectId,
   readOnly: initialReadOnly = false,
+  onOrderUpdated,
 }: {
   order?: OrderDetail;
   initialProjectId?: number;
   readOnly?: boolean;
+  onOrderUpdated?: (updated: OrderDetail) => void;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -158,6 +160,9 @@ export function OrderForm({
   const [error, setError] = useState<string | null>(null);
   const [restoredDraft, setRestoredDraft] = useState(false);
   const [confirmSaveOpen, setConfirmSaveOpen] = useState(false);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [rejectModalOpen, setRejectModalOpen] = useState(false);
+  const [rejectReason, setRejectReason] = useState("");
   const isSavedRef = useRef(false);
   const [savedOrderId, setSavedOrderId] = useState<number | null>(order?.id ?? null);
 
@@ -557,6 +562,56 @@ export function OrderForm({
     }
   }
 
+  async function handleAcceptOrder(startProduction: boolean) {
+    if (!order || reviewLoading) return;
+    setReviewLoading(true);
+    try {
+      const updated = await apiFetch<OrderDetail>(`/api/orders/${order.id}/accept/`, {
+        method: "POST",
+        body: JSON.stringify(startProduction ? { delivery_status: "in_process" } : {}),
+      });
+      toast.success(
+        startProduction
+          ? "Client order accepted and moved to In Process."
+          : "Client order accepted."
+      );
+      if (startProduction) {
+        setDeliveryStatus("in_process");
+      }
+      window.dispatchEvent(new Event("ananta:order-requests-updated"));
+      onOrderUpdated?.(updated);
+      router.refresh();
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : "Could not accept order.");
+    } finally {
+      setReviewLoading(false);
+    }
+  }
+
+  async function handleRejectOrder() {
+    if (!order || reviewLoading) return;
+    if (!rejectReason.trim()) {
+      toast.error("Please enter a reason for declining this order request.");
+      return;
+    }
+    setReviewLoading(true);
+    try {
+      const updated = await apiFetch<OrderDetail>(`/api/orders/${order.id}/reject/`, {
+        method: "POST",
+        body: JSON.stringify({ reason: rejectReason.trim() }),
+      });
+      toast.success("Client order request declined.");
+      setRejectModalOpen(false);
+      window.dispatchEvent(new Event("ananta:order-requests-updated"));
+      onOrderUpdated?.(updated);
+      router.refresh();
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : "Could not decline order.");
+    } finally {
+      setReviewLoading(false);
+    }
+  }
+
   async function handleCopy() {
     if (!order) return;
     setCopying(true);
@@ -671,6 +726,74 @@ export function OrderForm({
           >
             <X className="h-4 w-4" />
           </button>
+        </div>
+      )}
+
+      {order?.approval_status === "pending_approval" && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50/90 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
+          <div className="flex items-start gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-800">
+              <Clock className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-amber-950">
+                Client Order Request — Awaiting Your Confirmation
+              </h2>
+              <p className="text-xs text-amber-800 mt-0.5">
+                Submitted via Client Portal. Review quantities, set final pricing or supplier below (click Update Project to save edits), then Accept or Decline this order.
+              </p>
+            </div>
+          </div>
+          {canEdit && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                loading={reviewLoading}
+                onClick={() => handleAcceptOrder(false)}
+              >
+                <CheckCircle2 className="h-4 w-4" /> Accept Order
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={reviewLoading}
+                onClick={() => handleAcceptOrder(true)}
+              >
+                <CheckCircle2 className="h-4 w-4 text-emerald-700" /> Accept &amp; Start Production
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                disabled={reviewLoading}
+                onClick={() => {
+                  setRejectReason("");
+                  setRejectModalOpen(true);
+                }}
+              >
+                <XCircle className="h-4 w-4" /> Decline
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {order?.approval_status === "rejected" && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50/90 p-4 flex items-start gap-3 shadow-xs">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-rose-100 text-rose-700">
+            <XCircle className="h-4 w-4" />
+          </div>
+          <div>
+            <h2 className="text-sm font-bold text-rose-950">Client Order Request Declined</h2>
+            <p className="text-xs text-rose-800 mt-0.5">
+              {order.rejection_reason
+                ? `Reason: ${order.rejection_reason}`
+                : "This client order request was declined."}
+            </p>
+          </div>
         </div>
       )}
 
@@ -1371,6 +1494,49 @@ export function OrderForm({
               onClick={() => setDescModalOpen(false)}
             >
               Done &amp; Close
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Decline Client Order Request Modal */}
+      <Modal
+        open={rejectModalOpen}
+        onClose={() => {
+          if (!reviewLoading) setRejectModalOpen(false);
+        }}
+        title="Decline Client Order Request"
+        width="max-w-md"
+      >
+        <div className="flex flex-col gap-4 p-1">
+          <p className="text-xs text-ink-muted">
+            Please explain why this request is being declined. The client will see this note and receive an in-app notification.
+          </p>
+          <Field label="Reason for Declining *">
+            <Textarea
+              rows={3}
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              placeholder="e.g., Minimum order quantity is 500 pcs, or artwork resolution is too low..."
+            />
+          </Field>
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={reviewLoading}
+              onClick={() => setRejectModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              loading={reviewLoading}
+              disabled={reviewLoading || !rejectReason.trim()}
+              onClick={handleRejectOrder}
+            >
+              Confirm Decline
             </Button>
           </div>
         </div>

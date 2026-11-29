@@ -15,12 +15,18 @@ class Notification(models.Model):
     PAYMENT_RECEIVED = "payment_received"
     DELIVERY_PENDING = "delivery_pending"
     DELIVERY_IN_PROCESS = "delivery_in_process"
+    CLIENT_ORDER_REQUESTED = "client_order_requested"
+    ORDER_APPROVED = "order_approved"
+    ORDER_REJECTED = "order_rejected"
     EVENT_TYPE_CHOICES = [
         (ORDER_CREATED, "Order Created"),
         (PAYMENT_PENDING, "Payment Pending"),
         (PAYMENT_RECEIVED, "Payment Received"),
         (DELIVERY_PENDING, "Delivery Pending"),
         (DELIVERY_IN_PROCESS, "Delivery In Process"),
+        (CLIENT_ORDER_REQUESTED, "Client Order Requested"),
+        (ORDER_APPROVED, "Order Approved"),
+        (ORDER_REJECTED, "Order Rejected"),
     ]
 
     organization = models.ForeignKey("organizations.Organization", on_delete=models.CASCADE, related_name="notifications")

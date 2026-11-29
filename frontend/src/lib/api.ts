@@ -137,6 +137,12 @@ export interface CostingTotals {
   profit_percent: string;
 }
 
+export interface OrderRequestCounts {
+  pending: number;
+  rejected: number;
+  approved: number;
+}
+
 export interface Paginated<T> {
   count: number;
   next: string | null;
@@ -148,4 +154,6 @@ export interface Paginated<T> {
   currency_totals?: Record<string, CurrencyTotalItem>;
   converted_totals?: ConvertedTotals;
   costing_totals?: CostingTotals;
+  pending_approval_count?: number;
+  request_counts?: OrderRequestCounts;
 }

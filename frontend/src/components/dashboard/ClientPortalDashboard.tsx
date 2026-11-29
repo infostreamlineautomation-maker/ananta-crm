@@ -13,6 +13,7 @@ import {
   FileCheck2,
   FileText,
   Package,
+  Plus,
   Printer,
   Receipt,
   RotateCcw,
@@ -37,6 +38,7 @@ interface ClientOrder {
   product_names?: string;
   delivery_time?: string;
   delivery_status: "pending" | "in_process" | "ready" | "delivered";
+  approval_status?: "pending_approval" | "approved" | "rejected";
   payment_status: "pending" | "advance" | "partial" | "paid";
   subtotal: string | number;
   grand_total: string | number;
@@ -57,7 +59,8 @@ interface ClientQuotation {
 }
 
 export function ClientPortalDashboard() {
-  const { user } = useAuth();
+  const { user, can } = useAuth();
+  const canPlaceOrder = can("orders", "add");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [orders, setOrders] = useState<ClientOrder[]>([]);
@@ -173,7 +176,15 @@ export function ClientPortalDashboard() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {canPlaceOrder && (
+            <Link href="/orders/new">
+              <Button variant="primary" size="sm" className="gap-1.5 text-xs font-bold">
+                <Plus className="h-4 w-4" />
+                <span>Place Order</span>
+              </Button>
+            </Link>
+          )}
           <Link href="/orders">
             <Button variant="secondary" size="sm" className="gap-1.5 text-xs font-semibold">
               <Package className="h-4 w-4 text-primary-600" />
@@ -181,7 +192,7 @@ export function ClientPortalDashboard() {
             </Button>
           </Link>
           <Link href="/quotations">
-            <Button variant="primary" size="sm" className="gap-1.5 text-xs font-semibold">
+            <Button variant={canPlaceOrder ? "secondary" : "primary"} size="sm" className="gap-1.5 text-xs font-semibold">
               <FileText className="h-4 w-4" />
               <span>My Quotations</span>
             </Button>
@@ -491,8 +502,20 @@ export function ClientPortalDashboard() {
                         {ord.order_no}
                       </Link>
                       <StatusPill
-                        label={labelize(ord.delivery_status)}
-                        tone={DELIVERY_STATUS_TONE[ord.delivery_status] || "muted"}
+                        label={
+                          ord.approval_status === "pending_approval"
+                            ? "Pending Approval"
+                            : ord.approval_status === "rejected"
+                            ? "Declined"
+                            : labelize(ord.delivery_status)
+                        }
+                        tone={
+                          ord.approval_status === "pending_approval"
+                            ? "warning"
+                            : ord.approval_status === "rejected"
+                            ? "danger"
+                            : DELIVERY_STATUS_TONE[ord.delivery_status] || "neutral"
+                        }
                       />
                     </div>
 

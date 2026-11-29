@@ -46,6 +46,8 @@ export interface OrderImage {
   uploaded_at: string;
 }
 
+export type OrderApprovalStatus = "approved" | "pending_approval" | "rejected";
+
 export interface OrderDetail {
   id: number;
   order_no: string;
@@ -75,6 +77,12 @@ export interface OrderDetail {
   payment_status: "pending" | "advance" | "partial" | "paid";
   paid_amount?: string;
   due_amount?: string;
+  approval_status?: OrderApprovalStatus;
+  submitted_by_client?: boolean;
+  rejection_reason?: string;
+  approved_by?: number | null;
+  approved_by_name?: string | null;
+  approved_at?: string | null;
   is_visible_to_staff: boolean;
   copied_from: number | null;
   created_by: number | null;
@@ -295,6 +303,8 @@ export interface DetailedCostingComparisonColumn {
   label?: string;
   total_cost?: string;
   cost_per_unit?: string;
+  margin_percent?: string;
+  margin_amount?: string;
   client_rate?: string;
   client_subtotal?: string;
 }
@@ -530,6 +540,11 @@ export interface OrderSummary {
   payment_status: "pending" | "advance" | "partial" | "paid";
   paid_amount?: string;
   due_amount?: string;
+  approval_status?: OrderApprovalStatus;
+  submitted_by_client?: boolean;
+  rejection_reason?: string;
+  approved_by_name?: string | null;
+  approved_at?: string | null;
   images?: OrderImage[];
   created_at?: string;
   updated_at?: string;

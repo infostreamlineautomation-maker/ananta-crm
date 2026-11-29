@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Check, CheckCircle2, ChevronDown, Copy, CreditCard, Download, Eye, Layers, MessageSquare, Pencil, Plus, Printer, Receipt, Search, Trash2, Zap, Image as ImageIcon } from "lucide-react";
+import { AlertCircle, Check, CheckCircle2, ChevronDown, Clock, Copy, CreditCard, Download, Eye, Layers, MessageSquare, Pencil, Plus, Printer, Receipt, Search, Trash2, XCircle, Zap, Image as ImageIcon } from "lucide-react";
 import clsx from "clsx";
 import { useAuth } from "@/lib/auth-context";
 import { useOrganization } from "@/lib/organization-context";
@@ -310,6 +310,16 @@ export default function OrdersPage() {
         ],
       },
       {
+        key: "approval_status",
+        label: "Request Approval",
+        type: "select",
+        options: [
+          { value: "pending_approval", label: "Pending Approval", dotColor: "#d97706" },
+          { value: "approved", label: "Approved", dotColor: "#16a34a" },
+          { value: "rejected", label: "Declined", dotColor: "#e11d48" },
+        ],
+      },
+      {
         key: "payment_status",
         label: "Payment Status",
         type: "select",
@@ -541,8 +551,9 @@ export default function OrdersPage() {
     };
   }, [selected, effectiveTotals]);
 
-  const canAdd = !isClientUser && can("orders", "add");
+  const canAdd = can("orders", "add");
   const canEdit = !isClientUser && can("orders", "edit");
+  const canPortalEditPending = isClientUser && can("orders", "edit");
   const canDelete = !isClientUser && can("orders", "delete");
 
   function toggle(id: number) {
@@ -656,7 +667,7 @@ export default function OrdersPage() {
               {canAdd && (
                 <Link href="/orders/new">
                   <Button variant="primary">
-                    <Plus className="h-4 w-4" /> New Order
+                    <Plus className="h-4 w-4" /> {isClientUser ? "Place Order" : "New Order"}
                   </Button>
                 </Link>
               )}
@@ -732,6 +743,25 @@ export default function OrdersPage() {
               <span>Manage Groups</span>
             </button>
           </div>
+        </div>
+      )}
+
+      {!isClientUser && (extra?.pending_approval_count ?? 0) > 0 && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50/90 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-800">
+              <Clock className="h-4 w-4" />
+            </div>
+            <p className="text-xs sm:text-sm font-semibold text-amber-950">
+              {extra?.pending_approval_count} client order request{extra?.pending_approval_count === 1 ? "" : "s"} awaiting confirmation in{" "}
+              <strong>Order Requests</strong>.
+            </p>
+          </div>
+          <Link href="/order-requests">
+            <Button type="button" variant="secondary" size="sm">
+              Review Order Requests ({extra?.pending_approval_count})
+            </Button>
+          </Link>
         </div>
       )}
 
@@ -870,9 +900,29 @@ export default function OrdersPage() {
                         case "order_no":
                           return (
                             <td key="order_no" className={TD}>
-                              <Link href={`/orders/${o.id}`} className="font-mono text-[13px] font-semibold text-ink hover:text-primary-500">
-                                {o.order_no}
-                              </Link>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <Link href={`/orders/${o.id}`} className="font-mono text-[13px] font-semibold text-ink hover:text-primary-500">
+                                  {o.order_no}
+                                </Link>
+                                {o.approval_status === "pending_approval" && (
+                                  <span
+                                    className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 border border-amber-200 whitespace-nowrap"
+                                    title="Awaiting Admin confirmation"
+                                  >
+                                    <Clock className="h-2.5 w-2.5" />
+                                    Pending Approval
+                                  </span>
+                                )}
+                                {o.approval_status === "rejected" && (
+                                  <span
+                                    className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800 border border-rose-200 whitespace-nowrap"
+                                    title="Order request declined"
+                                  >
+                                    <XCircle className="h-2.5 w-2.5" />
+                                    Declined
+                                  </span>
+                                )}
+                              </div>
                               {!grid.visibleColumns.has("project_title") && o.project_title && (
                                 <div className="text-[12px] font-medium text-ink-muted truncate max-w-[180px]" title={o.project_title}>
                                   {o.project_title}
@@ -1126,11 +1176,19 @@ export default function OrdersPage() {
                                     <Printer className="h-3.5 w-3.5 text-primary-600" />
                                   </RowActionButton>
                                 </Link>
-                                <Link href={`/orders/${o.id}`}>
-                                  <RowActionButton label={isClientUser ? "View Project Details" : "View / Edit"} onClick={() => {}}>
-                                    {canEdit ? <Pencil className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5 text-primary-600" />}
-                                  </RowActionButton>
-                                </Link>
+                                {canPortalEditPending && o.submitted_by_client && o.approval_status === "pending_approval" ? (
+                                  <Link href={`/orders/${o.id}?edit=true`}>
+                                    <RowActionButton label="Edit Order Request" onClick={() => {}}>
+                                      <Pencil className="h-3.5 w-3.5 text-amber-700" />
+                                    </RowActionButton>
+                                  </Link>
+                                ) : (
+                                  <Link href={`/orders/${o.id}`}>
+                                    <RowActionButton label={isClientUser ? "View Project Details" : "View / Edit"} onClick={() => {}}>
+                                      {canEdit ? <Pencil className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5 text-primary-600" />}
+                                    </RowActionButton>
+                                  </Link>
+                                )}
                                 {canDelete && (
                                   <RowActionButton label="Delete" tone="danger" onClick={() => setDeleting(o)}>
                                     <Trash2 className="h-3.5 w-3.5" />

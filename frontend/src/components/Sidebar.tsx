@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import clsx from "clsx";
@@ -11,6 +11,7 @@ import {
   Package,
   Truck,
   FolderKanban,
+  ClipboardCheck,
   FileText,
   Calculator,
   BarChart3,
@@ -20,6 +21,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
 } from "lucide-react";
+import { apiFetch, Paginated } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { useSidebar } from "@/lib/sidebar-context";
 import { MODULES } from "@/lib/modules";
@@ -56,7 +58,10 @@ const NAV_GROUPS: { label: string | null; items: NavItem[] }[] = [
   },
   {
     label: null,
-    items: [{ href: "/reports", label: "Reports", icon: BarChart3, module: MODULES.REPORTS }],
+    items: [
+      { href: "/reports", label: "Reports", icon: BarChart3, module: MODULES.REPORTS },
+      { href: "/order-requests", label: "Order Requests", icon: ClipboardCheck, module: MODULES.ORDERS },
+    ],
   },
   {
     label: "Admin",
@@ -85,6 +90,27 @@ export function Sidebar() {
   const pathname = usePathname();
   const { can, user, isClientUser } = useAuth();
   const { isCollapsed, toggleSidebar } = useSidebar();
+  const [pendingRequestsCount, setPendingRequestsCount] = useState(0);
+
+  const canViewOrders = can(MODULES.ORDERS, "view");
+  useEffect(() => {
+    if (isClientUser || !canViewOrders) return;
+    let active = true;
+    const loadCount = () => {
+      apiFetch<Paginated<unknown>>("/api/orders/?scope=requests&page_size=1")
+        .then((res) => {
+          if (active) setPendingRequestsCount(res.pending_approval_count ?? 0);
+        })
+        .catch(() => {});
+    };
+    loadCount();
+    const handleUpdate = () => loadCount();
+    window.addEventListener("ananta:order-requests-updated", handleUpdate);
+    return () => {
+      active = false;
+      window.removeEventListener("ananta:order-requests-updated", handleUpdate);
+    };
+  }, [isClientUser, canViewOrders, pathname]);
 
   // Keyboard shortcut Ctrl+B / Cmd+B to toggle sidebar
   useEffect(() => {
@@ -173,7 +199,19 @@ export function Sidebar() {
                         )}
                         strokeWidth={active ? 2.2 : 2}
                       />
-                      {!isCollapsed && <span className="truncate">{item.label}</span>}
+                      {!isCollapsed && (
+                        <>
+                          <span className="truncate flex-1">{item.label}</span>
+                          {item.href === "/order-requests" && pendingRequestsCount > 0 && (
+                            <span className="ml-auto inline-flex items-center justify-center rounded-full bg-amber-100 border border-amber-300 px-1.5 py-0.5 text-[10px] font-bold leading-none text-amber-800 font-mono">
+                              {pendingRequestsCount}
+                            </span>
+                          )}
+                        </>
+                      )}
+                      {isCollapsed && item.href === "/order-requests" && pendingRequestsCount > 0 && (
+                        <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-surface" />
+                      )}
 
                       {/* Tooltip on hover when collapsed */}
                       {isCollapsed && (

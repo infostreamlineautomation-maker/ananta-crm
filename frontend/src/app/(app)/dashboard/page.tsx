@@ -14,6 +14,7 @@ import {
   ArrowRight,
   Sparkles,
   Users,
+  Clock,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { apiFetch, ApiError, Paginated } from "@/lib/api";
@@ -65,6 +66,7 @@ export default function DashboardPage() {
   const router = useRouter();
   const [activeProjects, setActiveProjects] = useState<number | null>(null);
   const [recentOrders, setRecentOrders] = useState<OrderSummary[]>([]);
+  const [pendingApprovalCount, setPendingApprovalCount] = useState<number>(0);
   const [paymentOrder, setPaymentOrder] = useState<OrderSummary | null>(null);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [loading, setLoading] = useState(true);
@@ -102,7 +104,10 @@ export default function DashboardPage() {
         tasks.push(
           apiFetch<Paginated<OrderSummary>>("/api/orders/")
             .then((r) => {
-              if (!cancelled) setRecentOrders(r.results.slice(0, 6));
+              if (!cancelled) {
+                setRecentOrders(r.results.slice(0, 6));
+                setPendingApprovalCount(r.pending_approval_count ?? 0);
+              }
             })
             .catch(() => {}),
         );
@@ -165,6 +170,31 @@ export default function DashboardPage() {
           />
         )}
       </div>
+
+      {canOrders && pendingApprovalCount > 0 && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50/90 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-3">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-800">
+              <Clock className="h-4 w-4" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-amber-950">
+                {pendingApprovalCount} Client Order Request{pendingApprovalCount === 1 ? "" : "s"} Awaiting Review
+              </p>
+              <p className="text-xs text-amber-800">
+                Approve client submissions in Order Requests to move them into Projects.
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/order-requests"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-amber-900 shadow-2xs hover:bg-amber-100 transition-colors"
+          >
+            <span>Open Order Requests</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
+      )}
 
       {/* Primary KPI Metrics Bar */}
       {(canReports || canOrders) && (

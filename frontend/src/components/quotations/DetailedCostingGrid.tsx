@@ -1,48 +1,46 @@
 "use client";
 
-import { useId, useState, useMemo, useEffect, Fragment } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import {
-  Calculator,
-  Plus,
-  Trash2,
-  Edit2,
   Check,
-  X,
-  PieChart,
-  Layers,
-  FileText,
-  RotateCcw,
-  Sparkles,
-  Settings2,
+  Copy,
+  Edit2,
   Eye,
   EyeOff,
+  FileText,
+  Layers,
+  Plus,
+  RotateCcw,
+  Trash2,
+  X,
 } from "lucide-react";
 import { useToast } from "@/components/ui/Toast";
 import {
-  DetailedCostingBulkQuote,
+  DetailedCostingComparisonColumn,
   DetailedCostingCustomColumn,
   DetailedCostingData,
-  DetailedCostingRow,
   DetailedCostingQuantityTier,
+  DetailedCostingRow,
+  DetailedCostingRowComparisonItem,
 } from "@/lib/types";
 import { formatCurrency } from "@/lib/format";
 import { Button } from "@/components/ui/Button";
 import { useFormColumnWidths } from "@/lib/useFormColumnWidths";
 import { FormResizableTh } from "@/components/ui/FormResizableTh";
-import { BulkQuoteModal } from "./BulkQuoteModal";
 
 const DETAILED_DEFAULT_WIDTHS: Record<string, number> = {
-  sr_no: 52,
-  item: 320,
-  qty: 110,
-  rate: 120,
-  total: 135,
-  actions: 44,
+  sr_no: 48,
+  item: 220,
+  actions: 42,
 };
 
 function newRowId(): string {
   return `row_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+}
+
+function newGroupId(): string {
+  return `qty_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
 }
 
 export function formatCalculatedRate(num: number): string {
@@ -60,7 +58,7 @@ export function createBlankDetailedRow(itemName: string = ""): DetailedCostingRo
     item_name: itemName,
     qty: "",
     rate: "",
-    total: "0.00",
+    total: "",
     custom_fields: {},
     comparisons: {},
   };
@@ -85,15 +83,27 @@ export function createBlankQuantityTier(
 export function createInitialDetailedCostingData(
   initialJobTitle: string = ""
 ): DetailedCostingData {
+  const defaultGrpId = "qty_default_1";
   return {
     job_title: initialJobTitle || "",
-    total_qty: "",
-    col_item_label: "Item / Process Name",
+    total_qty: "500",
+    col_item_label: "Item",
     col_qty_label: "Qty.",
-    col_rate_label: "Rate / pc",
+    col_rate_label: "Rate",
     col_total_label: "Total Amount",
     custom_columns: [],
-    comparison_columns: [],
+    comparison_columns: [
+      {
+        id: defaultGrpId,
+        qty: "500",
+        total_cost: "0.00",
+        cost_per_unit: "0.00",
+        margin_percent: "0",
+        margin_amount: "0.00",
+        client_rate: "0.00",
+        client_subtotal: "0.00",
+      },
+    ],
     rows: [
       createBlankDetailedRow(),
       createBlankDetailedRow(),
@@ -123,6 +133,105 @@ export const DEFAULT_COMMON_PROCESS_TEMPLATES = [
 ];
 
 export const STORAGE_KEY_QUICK_PROCESSES = "ananta_crm_costing_quick_processes";
+
+/**
+ * Normalizes quantity groups and row cell mappings for legacy and current schemas.
+ */
+function resolveGroupsAndRows(source: DetailedCostingData): {
+  groups: DetailedCostingComparisonColumn[];
+  rows: DetailedCostingRow[];
+} {
+  const rawRows =
+    source.rows && source.rows.length > 0 ? source.rows : [createBlankDetailedRow()];
+  const existingGroups = source.comparison_columns || [];
+
+  if (existingGroups.length > 0) {
+    const firstId = existingGroups[0].id;
+    const normalizedRows = rawRows.map((r) => {
+      const comps = { ...(r.comparisons || {}) };
+      if (!comps[firstId] && (r.qty || r.rate || (r.total && parseFloat(r.total) > 0))) {
+        comps[firstId] = {
+          qty: r.qty || "",
+          rate: r.rate || "",
+          total: r.total || "",
+        };
+      }
+      return { ...r, comparisons: comps };
+    });
+    return { groups: existingGroups, rows: normalizedRows };
+  }
+
+  // Migrate legacy single-sheet (+ optional bulk_quotes) into side-by-side Quantity Groups
+  const baseGrpId = "qty_default_1";
+  const baseQty = source.total_qty && parseFloat(source.total_qty) > 0 ? source.total_qty : "500";
+  const migratedGroups: DetailedCostingComparisonColumn[] = [
+    {
+      id: baseGrpId,
+      qty: baseQty,
+      total_cost: source.total_cost || "0.00",
+      cost_per_unit: source.cost_per_unit || "0.00",
+      margin_percent: source.margin_percent || "0",
+      margin_amount: "0.00",
+      client_rate: source.client_rate || "0.00",
+      client_subtotal: source.client_subtotal || source.total_cost || "0.00",
+    },
+  ];
+
+  const legacyBulkQuotes = source.bulk_quotes || [];
+  legacyBulkQuotes.forEach((bq) => {
+    migratedGroups.push({
+      id: bq.id || newGroupId(),
+      qty: bq.target_qty || "1000",
+      total_cost: bq.total_cost || "0.00",
+      cost_per_unit: bq.cost_per_unit || "0.00",
+      margin_percent: bq.margin_percent || "0",
+      margin_amount: "0.00",
+      client_rate: bq.client_rate || "0.00",
+      client_subtotal: bq.client_subtotal || bq.total_cost || "0.00",
+    });
+  });
+
+  const normalizedRows = rawRows.map((r, idx) => {
+    const comps: Record<string, DetailedCostingRowComparisonItem> = {
+      ...(r.comparisons || {}),
+      [baseGrpId]: {
+        qty: r.qty || "",
+        rate: r.rate || "",
+        total: r.total && parseFloat(r.total) !== 0 ? r.total : "",
+      },
+    };
+    legacyBulkQuotes.forEach((bq, bIdx) => {
+      const grpId = migratedGroups[bIdx + 1].id;
+      const bRow = bq.rows?.[idx];
+      if (bRow) {
+        comps[grpId] = {
+          qty: bRow.qty || "",
+          rate: bRow.rate || "",
+          total: bRow.total && parseFloat(bRow.total) !== 0 ? bRow.total : "",
+        };
+      }
+    });
+    return { ...r, comparisons: comps };
+  });
+
+  return { groups: migratedGroups, rows: normalizedRows };
+}
+
+function getCellValue(
+  row: DetailedCostingRow,
+  groupId: string
+): DetailedCostingRowComparisonItem {
+  return row.comparisons?.[groupId] || { qty: "", rate: "", total: "" };
+}
+
+function computeCellTotal(cell: DetailedCostingRowComparisonItem): number {
+  const q = parseFloat(cell.qty || "0") || 0;
+  const r = parseFloat(cell.rate || "0") || 0;
+  if (q > 0) {
+    return q * r;
+  }
+  return parseFloat(cell.total || "0") || 0;
+}
 
 /**
  * Universal builder for Detailed Costing WhatsApp proposals.
@@ -218,17 +327,6 @@ export function buildDetailedCostingWhatsappWithBreakdown(
   return lines.join("\n");
 }
 
-const PROCESS_COLORS = [
-  "bg-primary-500",
-  "bg-amber-500",
-  "bg-emerald-500",
-  "bg-blue-500",
-  "bg-purple-500",
-  "bg-rose-500",
-  "bg-cyan-500",
-  "bg-indigo-500",
-];
-
 interface DetailedCostingGridProps {
   data: DetailedCostingData;
   currencyCode?: string;
@@ -247,8 +345,13 @@ export function DetailedCostingGrid({
   const [headerTempText, setHeaderTempText] = useState("");
   const [newColName, setNewColName] = useState("");
   const [isAddingCol, setIsAddingCol] = useState(false);
-  const [bulkModalOpen, setBulkModalOpen] = useState(false);
-  const [editingBulkQuote, setEditingBulkQuote] = useState<DetailedCostingBulkQuote | null>(null);
+
+  // Add Bulk Qty inline popover state
+  const [isAddingBulkQty, setIsAddingBulkQty] = useState(false);
+  const [newBulkQtyInput, setNewBulkQtyInput] = useState("");
+  const [copyPrevOnAdd, setCopyPrevOnAdd] = useState(true);
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [groupQtyTemp, setGroupQtyTemp] = useState("");
 
   // Quick Add Common Process Rows state (customizable: add/remove/persist)
   const [quickProcesses, setQuickProcesses] = useState<string[]>(() => {
@@ -337,7 +440,10 @@ export function DetailedCostingGrid({
     setQuickProcesses(DEFAULT_COMMON_PROCESS_TEMPLATES);
     if (typeof window !== "undefined") {
       try {
-        localStorage.setItem(STORAGE_KEY_QUICK_PROCESSES, JSON.stringify(DEFAULT_COMMON_PROCESS_TEMPLATES));
+        localStorage.setItem(
+          STORAGE_KEY_QUICK_PROCESSES,
+          JSON.stringify(DEFAULT_COMMON_PROCESS_TEMPLATES)
+        );
       } catch {}
     }
     updateDataAndRecalculate({ custom_process_templates: DEFAULT_COMMON_PROCESS_TEMPLATES });
@@ -345,122 +451,172 @@ export function DetailedCostingGrid({
   }
 
   const customCols = data.custom_columns || [];
-  const bulkQuotes = data.bulk_quotes || [];
-  const rows = data.rows?.length > 0 ? data.rows : [createBlankDetailedRow()];
-  const isCustomQtyMode = data.qty_mode === "custom";
-  const colGrid = useFormColumnWidths("detailed_costing_grid", DETAILED_DEFAULT_WIDTHS, 50);
+  const { groups, rows } = useMemo(() => resolveGroupsAndRows(data), [data]);
+  const colGrid = useFormColumnWidths("detailed_costing_excel_grid", DETAILED_DEFAULT_WIDTHS, 50);
 
   const detailedTotalWidth = useMemo(() => {
-    const customSum = customCols.reduce((sum, c) => sum + colGrid.getWidth(c.key, 135), 0);
+    const customSum = customCols.reduce((sum, c) => sum + colGrid.getWidth(c.key, 125), 0);
+    const groupsSum = groups.reduce(
+      (sum, g) =>
+        sum +
+        colGrid.getWidth(`g_${g.id}_qty`, 88) +
+        colGrid.getWidth(`g_${g.id}_rate`, 92) +
+        colGrid.getWidth(`g_${g.id}_total`, 116),
+      0
+    );
     return (
       colGrid.getWidth("sr_no") +
       colGrid.getWidth("item") +
       customSum +
-      colGrid.getWidth("qty") +
-      colGrid.getWidth("rate") +
-      colGrid.getWidth("total") +
-      (readOnly ? 0 : 44)
+      groupsSum +
+      (readOnly ? 0 : 42)
     );
-  }, [customCols, colGrid, readOnly]);
+  }, [customCols, groups, colGrid, readOnly]);
 
-  // Recalculate totals helper
-  function updateDataAndRecalculate(partial: Partial<DetailedCostingData>) {
-    const nextData: DetailedCostingData = { ...data, ...partial };
+  /**
+   * Recomputes every row's totals and every Quantity Group's footer totals,
+   * keeping margin_percent <-> margin_amount, Group 1 summary fields, and
+   * quantity_tiers (for WhatsApp & Print PDF) synchronized.
+   */
+  function commitRecalculated(
+    nextRows: DetailedCostingRow[],
+    nextGroups: DetailedCostingComparisonColumn[],
+    extraPartial: Partial<DetailedCostingData> = {},
+    marginSourceByGroup: Record<string, "percent" | "amount"> = {}
+  ) {
+    const firstGroupId = nextGroups[0]?.id;
 
-    let totalCost = 0;
+    // 1. Recompute each row's per-group cells (cascading auto-copied cells from previous group) and sync Group 1 onto root row fields
+    const computedRows: DetailedCostingRow[] = nextRows.map((r) => {
+      const nextComps: Record<string, DetailedCostingRowComparisonItem> = {};
+      nextGroups.forEach((g, gIdx) => {
+        const cell = getCellValue(r, g.id);
+        if (gIdx > 0 && cell.is_custom === false) {
+          const prevCell = nextComps[nextGroups[gIdx - 1].id];
+          nextComps[g.id] = {
+            qty: prevCell?.qty ?? "",
+            rate: prevCell?.rate ?? "",
+            total: prevCell?.total ?? "",
+            is_custom: false,
+          };
+          return;
+        }
 
-    const computedRows = (nextData.rows || []).map((r) => {
-      const q = parseFloat(r.qty) || 0;
-      const rate = parseFloat(r.rate) || 0;
-      const rowTotal = q * rate;
-      totalCost += rowTotal;
+        const q = parseFloat(cell.qty || "0") || 0;
+        const rowTot = computeCellTotal(cell);
+
+        nextComps[g.id] = {
+          qty: cell.qty ?? "",
+          rate: cell.rate ?? "",
+          // Keep user's lump-sum entry clean when q === 0, or formatted q*rate
+          total:
+            q > 0
+              ? rowTot > 0
+                ? rowTot.toFixed(2)
+                : ""
+              : cell.total ?? "",
+          is_custom: gIdx === 0 ? true : cell.is_custom ?? true,
+        };
+      });
+
+      const primaryCell = firstGroupId ? nextComps[firstGroupId] : undefined;
+      const primaryTotal = primaryCell ? computeCellTotal(primaryCell) : 0;
 
       return {
         ...r,
-        total: rowTotal > 0 ? rowTotal.toFixed(2) : "0.00",
+        qty: primaryCell?.qty || "",
+        rate: primaryCell?.rate || "",
+        total: primaryTotal > 0 ? primaryTotal.toFixed(2) : "0.00",
+        comparisons: nextComps,
       };
     });
 
-    nextData.rows = computedRows;
-    nextData.total_cost = totalCost.toFixed(2);
-    // Clear legacy horizontal comparison columns format
-    nextData.comparison_columns = [];
-    nextData.selected_comparison_id = null;
+    // 2. Compute per-group base totals, per-pc cost, two-way margin, and final client totals
+    const computedGroups: DetailedCostingComparisonColumn[] = nextGroups.map((g) => {
+      const groupBaseTotal = computedRows.reduce(
+        (sum, r) => sum + computeCellTotal(getCellValue(r, g.id)),
+        0
+      );
+      const batchQty = parseFloat(g.qty || "0") || 0;
+      const costPerPc = batchQty > 0 ? groupBaseTotal / batchQty : 0;
 
-    const marginPct = parseFloat(nextData.margin_percent || "0") || 0;
-    const baseClientSubtotal = totalCost * (1 + marginPct / 100);
+      const source = marginSourceByGroup[g.id];
+      let marginPctStr = g.margin_percent ?? "0";
+      let marginAmtStr = g.margin_amount ?? "0.00";
+      let marginPctNum = parseFloat(marginPctStr) || 0;
+      let marginAmtNum = parseFloat(marginAmtStr) || 0;
 
-    const savedBulkQuotes = nextData.bulk_quotes || [];
-    nextData.total_qty = "";
-    nextData.cost_per_unit = "0.00";
-    nextData.client_rate = "0.00";
-    nextData.client_subtotal =
-      baseClientSubtotal > 0 ? baseClientSubtotal.toFixed(2) : nextData.total_cost;
+      if (source === "amount") {
+        // User edited Margin Rs. -> recalculate Margin %
+        marginPctNum = groupBaseTotal > 0 ? (marginAmtNum / groupBaseTotal) * 100 : 0;
+        marginPctStr = marginAmtNum > 0 && groupBaseTotal > 0 ? marginPctNum.toFixed(2) : "0";
+      } else {
+        // Default / Percent edited / Row changed: compute Margin Rs. from Margin %
+        marginAmtNum = groupBaseTotal * (marginPctNum / 100);
+        marginAmtStr = marginAmtNum > 0 ? marginAmtNum.toFixed(2) : "0.00";
+      }
 
-    // Sync saved bulk quotes to quantity_tiers so WhatsApp, Print PDF & Portal views stay accurate
-    nextData.quantity_tiers = savedBulkQuotes.map((bq) => ({
-      id: bq.id,
-      qty: bq.target_qty,
-      total_amount: bq.client_subtotal || bq.total_cost || "0.00",
-      unit_rate: bq.client_rate || bq.cost_per_unit || "0.00",
-      margin_percent: bq.margin_percent,
+      const clientTotal = groupBaseTotal + marginAmtNum;
+      const clientRate = batchQty > 0 ? clientTotal / batchQty : 0;
+
+      return {
+        ...g,
+        total_cost: groupBaseTotal.toFixed(2),
+        cost_per_unit: costPerPc.toFixed(2),
+        margin_percent: marginPctStr,
+        margin_amount: marginAmtStr,
+        client_rate: clientRate.toFixed(2),
+        client_subtotal: clientTotal.toFixed(2),
+      };
+    });
+
+    const primaryGroup = computedGroups[0];
+
+    const quantityTiers: DetailedCostingQuantityTier[] = computedGroups.map((g) => ({
+      id: g.id,
+      qty: g.qty || "0",
+      total_amount: g.client_subtotal || g.total_cost || "0.00",
+      unit_rate: g.client_rate || g.cost_per_unit || "0.00",
+      margin_percent: g.margin_percent || "0",
       include_in_whatsapp: true,
-      notes: bq.notes || bq.label || `${Number(bq.target_qty || 0).toLocaleString()} pcs Bulk Quote`,
+      notes: "",
     }));
+
+    const nextData: DetailedCostingData = {
+      ...data,
+      ...extraPartial,
+      rows: computedRows,
+      comparison_columns: computedGroups,
+      selected_comparison_id: primaryGroup?.id || null,
+      bulk_quotes: [],
+      total_qty: primaryGroup?.qty || "",
+      total_cost: primaryGroup?.total_cost || "0.00",
+      cost_per_unit: primaryGroup?.cost_per_unit || "0.00",
+      margin_percent: primaryGroup?.margin_percent || "0",
+      client_rate: primaryGroup?.client_rate || "0.00",
+      client_subtotal: primaryGroup?.client_subtotal || "0.00",
+      quantity_tiers: quantityTiers,
+    };
 
     onChange(nextData);
   }
 
-  // Row modifications (supporting 2-way sync between Qty, Rate and Total Amount)
-  function handleRowFieldChange(
-    index: number,
-    field: "item_name" | "qty" | "rate" | "total",
-    val: string
-  ) {
-    const updatedRows = [...rows];
-    const currentRow = updatedRows[index];
-
-    if (field === "total") {
-      const q = parseFloat(currentRow.qty) || 0;
-      const tot = parseFloat(val) || 0;
-      const newRate = q > 0 && tot > 0 ? (tot / q).toFixed(2) : currentRow.rate;
-      updatedRows[index] = {
-        ...currentRow,
-        rate: newRate,
-        total: val,
-      };
-    } else if (field === "rate") {
-      const q = parseFloat(currentRow.qty) || 0;
-      const r = parseFloat(val) || 0;
-      const tot = q * r;
-      updatedRows[index] = {
-        ...currentRow,
-        rate: val,
-        total: tot > 0 ? tot.toFixed(2) : "0.00",
-      };
-    } else if (field === "qty") {
-      const q = parseFloat(val) || 0;
-      const r = parseFloat(currentRow.rate) || 0;
-      const tot = q * r;
-      updatedRows[index] = {
-        ...currentRow,
-        qty: val,
-        total: tot > 0 ? tot.toFixed(2) : "0.00",
-      };
-    } else {
-      updatedRows[index] = {
-        ...currentRow,
-        [field]: val,
-      };
-    }
-    updateDataAndRecalculate({ rows: updatedRows });
+  function updateDataAndRecalculate(partial: Partial<DetailedCostingData>) {
+    commitRecalculated(
+      partial.rows ?? rows,
+      partial.comparison_columns ?? groups,
+      partial
+    );
   }
 
-  function handleCustomFieldChange(
-    rowIndex: number,
-    colKey: string,
-    val: string
-  ) {
+  // Row modifications
+  function handleRowItemChange(rowIndex: number, val: string) {
+    const updatedRows = [...rows];
+    updatedRows[rowIndex] = { ...updatedRows[rowIndex], item_name: val };
+    commitRecalculated(updatedRows, groups);
+  }
+
+  function handleCustomFieldChange(rowIndex: number, colKey: string, val: string) {
     const updatedRows = [...rows];
     const currentRow = updatedRows[rowIndex];
     updatedRows[rowIndex] = {
@@ -470,31 +626,109 @@ export function DetailedCostingGrid({
         [colKey]: val,
       },
     };
-    updateDataAndRecalculate({ rows: updatedRows });
+    commitRecalculated(updatedRows, groups);
+  }
+
+  function handleGroupCellChange(
+    rowIndex: number,
+    groupId: string,
+    field: "qty" | "rate" | "total",
+    val: string
+  ) {
+    const updatedRows = [...rows];
+    const currentRow = updatedRows[rowIndex];
+    const cell = getCellValue(currentRow, groupId);
+    let nextCell: DetailedCostingRowComparisonItem = { ...cell };
+
+    if (field === "total") {
+      const q = parseFloat(cell.qty || "0") || 0;
+      const tot = parseFloat(val || "0") || 0;
+      const nextRate =
+        q > 0 ? (tot > 0 ? formatCalculatedRate(tot / q) : "") : cell.rate;
+      nextCell = {
+        ...cell,
+        rate: nextRate,
+        total: val,
+        is_custom: true,
+      };
+    } else if (field === "rate") {
+      const q = parseFloat(cell.qty || "0") || 0;
+      const r = parseFloat(val || "0") || 0;
+      const tot = q * r;
+      nextCell = {
+        ...cell,
+        rate: val,
+        total: q > 0 ? (tot > 0 ? tot.toFixed(2) : "") : cell.total,
+        is_custom: true,
+      };
+    } else if (field === "qty") {
+      const q = parseFloat(val || "0") || 0;
+      const r = parseFloat(cell.rate || "0") || 0;
+      const tot = q * r;
+      nextCell = {
+        ...cell,
+        qty: val,
+        total: q > 0 ? (tot > 0 ? tot.toFixed(2) : "") : cell.total,
+        is_custom: true,
+      };
+    }
+
+    updatedRows[rowIndex] = {
+      ...currentRow,
+      comparisons: {
+        ...(currentRow.comparisons || {}),
+        [groupId]: nextCell,
+      },
+    };
+    commitRecalculated(updatedRows, groups);
+  }
+
+  function handleGroupMarginChange(
+    groupId: string,
+    mode: "percent" | "amount",
+    val: string
+  ) {
+    const nextGroups = groups.map((g) => {
+      if (g.id !== groupId) return g;
+      return mode === "percent"
+        ? { ...g, margin_percent: val }
+        : { ...g, margin_amount: val };
+    });
+    commitRecalculated(rows, nextGroups, {}, { [groupId]: mode });
   }
 
   function handleAddRow(itemName: string = "") {
     if (itemName) {
-      const firstEmptyIdx = rows.findIndex(
-        (r) =>
-          (!r.item_name || !r.item_name.trim()) &&
-          (!r.qty || r.qty === "") &&
-          (!r.rate || r.rate === "")
-      );
+      const firstEmptyIdx = rows.findIndex((r) => {
+        const hasName = r.item_name && r.item_name.trim() !== "";
+        const hasValues = groups.some((g) => {
+          const c = getCellValue(r, g.id);
+          return Boolean(c.qty || c.rate || (c.total && parseFloat(c.total) !== 0));
+        });
+        return !hasName && !hasValues;
+      });
       if (firstEmptyIdx !== -1) {
         const updatedRows = [...rows];
         updatedRows[firstEmptyIdx] = {
           ...updatedRows[firstEmptyIdx],
           item_name: itemName,
         };
-        updateDataAndRecalculate({ rows: updatedRows });
+        commitRecalculated(updatedRows, groups);
         toast.success(`Added "${itemName}" row to costing sheet.`);
         return;
       }
     }
     const newRow = createBlankDetailedRow(itemName);
+    groups.forEach((g, gIdx) => {
+      if (gIdx > 0 && rows.some((r) => r.comparisons?.[g.id]?.is_custom === false)) {
+        newRow.comparisons = {
+          ...(newRow.comparisons || {}),
+          [g.id]: { qty: "", rate: "", total: "", is_custom: false },
+        };
+      }
+    });
     const updatedRows = [...rows, newRow];
-    updateDataAndRecalculate({ rows: updatedRows });
+    commitRecalculated(updatedRows, groups);
     if (itemName) {
       toast.success(`Added "${itemName}" row to costing sheet.`);
     }
@@ -502,43 +736,117 @@ export function DetailedCostingGrid({
 
   function handleDeleteRow(index: number) {
     if (rows.length <= 1) {
-      updateDataAndRecalculate({ rows: [createBlankDetailedRow()] });
+      commitRecalculated([createBlankDetailedRow()], groups);
       return;
     }
     const updatedRows = rows.filter((_, i) => i !== index);
-    updateDataAndRecalculate({ rows: updatedRows });
+    commitRecalculated(updatedRows, groups);
   }
 
-  function handleSaveBulkQuote(saved: DetailedCostingBulkQuote) {
-    const existing = data.bulk_quotes || [];
-    const exists = existing.some((bq) => bq.id === saved.id);
-    const nextBulkQuotes = exists
-      ? existing.map((bq) => (bq.id === saved.id ? saved : bq))
-      : [...existing, saved];
+  // Quantity Group management (+ Add Bulk Qty, Copy Prev, Edit Qty header, Delete Group)
+  function handleAddBulkQtyGroup() {
+    const cleanQty = newBulkQtyInput.trim();
+    const numQty = parseFloat(cleanQty);
+    if (!cleanQty || isNaN(numQty) || numQty <= 0) {
+      toast.error("Please enter a valid quantity (e.g. 1000, 2000).");
+      return;
+    }
+    const grpId = newGroupId();
+    const prevGroup = groups[groups.length - 1];
+    const newGroup: DetailedCostingComparisonColumn = {
+      id: grpId,
+      qty: cleanQty,
+      total_cost: "0.00",
+      cost_per_unit: "0.00",
+      margin_percent: copyPrevOnAdd ? prevGroup?.margin_percent || "0" : "0",
+      margin_amount: "0.00",
+      client_rate: "0.00",
+      client_subtotal: "0.00",
+    };
 
-    updateDataAndRecalculate({ bulk_quotes: nextBulkQuotes });
-    setBulkModalOpen(false);
-    setEditingBulkQuote(null);
+    const updatedRows = rows.map((r) => {
+      const seed =
+        copyPrevOnAdd && prevGroup
+          ? getCellValue(r, prevGroup.id)
+          : { qty: "", rate: "", total: "" };
+      return {
+        ...r,
+        comparisons: {
+          ...(r.comparisons || {}),
+          [grpId]: {
+            qty: seed.qty || "",
+            rate: seed.rate || "",
+            total: seed.total || "",
+            is_custom: !copyPrevOnAdd,
+          },
+        },
+      };
+    });
+
+    setNewBulkQtyInput("");
+    setIsAddingBulkQty(false);
+    commitRecalculated(updatedRows, [...groups, newGroup]);
+    const prevLabel = prevGroup ? Number(prevGroup.qty || 0).toLocaleString() : "";
     toast.success(
-      exists
-        ? `Updated bulk quote (${Number(saved.target_qty).toLocaleString()} pcs).`
-        : `Saved bulk quote (${Number(saved.target_qty).toLocaleString()} pcs).`
+      copyPrevOnAdd && prevLabel
+        ? `Added ${Number(cleanQty).toLocaleString()} Qty. (copied from ${prevLabel} Qty. until edited).`
+        : `Added ${Number(cleanQty).toLocaleString()} Qty. group.`
     );
   }
 
-  function handleDeleteBulkQuote(id: string) {
-    const existing = data.bulk_quotes || [];
-    const target = existing.find((bq) => bq.id === id);
-    const nextBulkQuotes = existing.filter((bq) => bq.id !== id);
-    updateDataAndRecalculate({ bulk_quotes: nextBulkQuotes });
-    setBulkModalOpen(false);
-    setEditingBulkQuote(null);
+  function handleCopyFromPreviousGroup(gIdx: number) {
+    if (gIdx <= 0) return;
+    const prevGroup = groups[gIdx - 1];
+    const targetGroup = groups[gIdx];
+    const updatedRows = rows.map((r) => {
+      const seed = getCellValue(r, prevGroup.id);
+      return {
+        ...r,
+        comparisons: {
+          ...(r.comparisons || {}),
+          [targetGroup.id]: {
+            qty: seed.qty || "",
+            rate: seed.rate || "",
+            total: seed.total || "",
+            is_custom: false,
+          },
+        },
+      };
+    });
+    const nextGroups = groups.map((g, idx) =>
+      idx === gIdx ? { ...g, margin_percent: prevGroup.margin_percent || "0" } : g
+    );
+    commitRecalculated(updatedRows, nextGroups);
     toast.success(
-      `Removed ${target?.target_qty ? Number(target.target_qty).toLocaleString() + " pcs " : ""}bulk quote.`
+      `Copied values from ${Number(prevGroup.qty || 0).toLocaleString()} Qty. into ${Number(targetGroup.qty || 0).toLocaleString()} Qty. (auto-synced until edited).`
     );
   }
 
-  // Column modifications
+  function handleSaveGroupQty(groupId: string) {
+    const clean = groupQtyTemp.trim();
+    if (!clean || isNaN(parseFloat(clean)) || parseFloat(clean) <= 0) {
+      setEditingGroupId(null);
+      return;
+    }
+    const nextGroups = groups.map((g) => (g.id === groupId ? { ...g, qty: clean } : g));
+    setEditingGroupId(null);
+    commitRecalculated(rows, nextGroups);
+  }
+
+  function handleDeleteGroup(groupId: string) {
+    if (groups.length <= 1) return;
+    const target = groups.find((g) => g.id === groupId);
+    const nextGroups = groups.filter((g) => g.id !== groupId);
+    const nextRows = rows.map((r) => {
+      const copy = { ...(r.comparisons || {}) };
+      delete copy[groupId];
+      return { ...r, comparisons: copy };
+    });
+    commitRecalculated(nextRows, nextGroups);
+    toast.success(`Removed ${Number(target?.qty || 0).toLocaleString()} Qty. group.`);
+  }
+
+  // Header label edits & Custom columns
   function handleStartEditHeader(key: string, currentLabel: string) {
     if (readOnly) return;
     setEditingHeaderKey(key);
@@ -551,7 +859,6 @@ export function DetailedCostingGrid({
       setEditingHeaderKey(null);
       return;
     }
-
     if (key === "item") {
       updateDataAndRecalculate({ col_item_label: clean });
     } else if (key === "qty") {
@@ -589,39 +896,14 @@ export function DetailedCostingGrid({
       delete copy[key];
       return { ...r, custom_fields: copy };
     });
-    updateDataAndRecalculate({
-      custom_columns: updatedCustom,
-      rows: updatedRows,
-    });
+    commitRecalculated(updatedRows, groups, { custom_columns: updatedCustom });
   }
 
-  const colItemLabel = data.col_item_label || "Item / Process Name";
+  const colItemLabel = data.col_item_label || "Item";
   const colQtyLabel = data.col_qty_label || "Qty.";
-  const colRateLabel = !data.col_rate_label || data.col_rate_label === "Rate" ? "Rate / pc" : data.col_rate_label;
+  const colRateLabel =
+    !data.col_rate_label || data.col_rate_label === "Rate / pc" ? "Rate" : data.col_rate_label;
   const colTotalLabel = data.col_total_label || "Total Amount";
-
-  const totalCostNumber = parseFloat(data.total_cost || "0") || 0;
-  const marginPctNumber = parseFloat(data.margin_percent || "0") || 0;
-  const baseClientSubtotalNumber = totalCostNumber * (1 + marginPctNumber / 100);
-
-  // Active non-empty processes for distribution analytics
-  const activeProcesses = useMemo(() => {
-    return rows
-      .filter((r) => r.item_name && r.item_name.trim().length > 0)
-      .map((r) => {
-        const tot = parseFloat(r.total || "0") || 0;
-        const pct = totalCostNumber > 0 ? (tot / totalCostNumber) * 100 : 0;
-        return {
-          id: r.id,
-          name: r.item_name.trim(),
-          qty: r.qty,
-          rate: r.rate,
-          total: tot,
-          percent: pct,
-        };
-      })
-      .sort((a, b) => b.total - a.total);
-  }, [rows, totalCostNumber]);
 
   return (
     <div className="flex flex-col gap-3.5">
@@ -787,14 +1069,15 @@ export function DetailedCostingGrid({
         </div>
       )}
 
-      {/* Detailed Costing Sheet Action Toolbar (Directly above table) */}
+      {/* Detailed Costing Sheet Action Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-surface-sunken/40 px-5 py-2.5 rounded-lg">
         <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-xs font-bold text-ink">
-            Detailed Costing Sheet
-          </span>
+          <span className="text-xs font-bold text-ink">Detailed Costing Sheet</span>
           <span className="text-[11px] font-semibold text-ink-muted bg-surface px-2 py-0.5 rounded-full border border-border">
             {rows.filter((r) => r.item_name && r.item_name.trim()).length} processes entered
+          </span>
+          <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+            {groups.length} {groups.length === 1 ? "qty tier" : "qty tiers"}
           </span>
           {!readOnly && !showQuickProcesses && (
             <button
@@ -809,7 +1092,7 @@ export function DetailedCostingGrid({
           )}
         </div>
 
-        {/* Action Buttons: Add Column, Add Comparison Qty & Add Row */}
+        {/* Action Buttons: Add Column, Add Bulk Qty, Add Row */}
         {!readOnly && (
           <div className="flex items-center gap-2 flex-wrap">
             {isAddingCol ? (
@@ -819,7 +1102,10 @@ export function DetailedCostingGrid({
                   value={newColName}
                   onChange={(e) => setNewColName(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") handleAddCustomColumn();
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleAddCustomColumn();
+                    }
                     if (e.key === "Escape") setIsAddingCol(false);
                   }}
                   autoFocus
@@ -856,21 +1142,73 @@ export function DetailedCostingGrid({
               </Button>
             )}
 
-            {/* Add Bulk Quote Modal Trigger */}
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                setEditingBulkQuote(null);
-                setBulkModalOpen(true);
-              }}
-              className="text-xs h-8 gap-1.5 border-emerald-300 bg-emerald-50/50 hover:bg-emerald-100/60 text-emerald-800 font-bold"
-              title="Open full Detailed Costing sheet for a bulk quantity quote"
-            >
-              <Layers className="h-3.5 w-3.5 text-emerald-600" />
-              <span>+ Add Bulk Quote</span>
-            </Button>
+            {isAddingBulkQty ? (
+              <div className="flex items-center gap-2 bg-white border border-emerald-500 rounded-md px-2 py-1 shadow-xs">
+                <input
+                  type="number"
+                  min="1"
+                  step="any"
+                  value={newBulkQtyInput}
+                  onChange={(e) => setNewBulkQtyInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleAddBulkQtyGroup();
+                    }
+                    if (e.key === "Escape") {
+                      setIsAddingBulkQty(false);
+                      setNewBulkQtyInput("");
+                    }
+                  }}
+                  autoFocus
+                  placeholder="Bulk Qty (e.g. 1000)"
+                  className="text-xs px-1.5 py-0.5 text-ink focus:outline-none w-28 font-mono"
+                />
+                <label
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-ink-muted cursor-pointer select-none border-l border-border pl-2"
+                  title={`Copy values from ${Number(groups[groups.length - 1]?.qty || 0).toLocaleString()} Qty. until changed`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={copyPrevOnAdd}
+                    onChange={(e) => setCopyPrevOnAdd(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-border text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                  />
+                  <span>Copy prev</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={handleAddBulkQtyGroup}
+                  className="p-1 rounded bg-emerald-600 text-white hover:bg-emerald-700 transition cursor-pointer"
+                  title="Add bulk quantity group"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAddingBulkQty(false);
+                    setNewBulkQtyInput("");
+                  }}
+                  className="p-1 rounded text-ink-muted hover:text-ink hover:bg-surface-sunken transition cursor-pointer"
+                  title="Cancel"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setIsAddingBulkQty(true)}
+                className="text-xs h-8 gap-1.5 border-emerald-300 bg-emerald-50/50 hover:bg-emerald-100/60 text-emerald-800 font-bold"
+                title="Add another side-by-side Quantity group (Qty., Rate, Total Amount)"
+              >
+                <Layers className="h-3.5 w-3.5 text-emerald-600" />
+                <span>+ Add Bulk Qty</span>
+              </Button>
+            )}
 
             <Button
               type="button"
@@ -900,7 +1238,7 @@ export function DetailedCostingGrid({
         )}
       </div>
 
-      {/* Spreadsheet Table in CRM Theme */}
+      {/* Spreadsheet Table matching Excel Side-by-Side Quantity Group Layout */}
       <div className="overflow-x-auto rounded-lg border border-border shadow-2xs bg-white">
         <table
           style={{ width: `${detailedTotalWidth}px`, minWidth: "100%" }}
@@ -910,53 +1248,106 @@ export function DetailedCostingGrid({
             <col style={{ width: `${colGrid.getWidth("sr_no")}px` }} />
             <col style={{ width: `${colGrid.getWidth("item")}px` }} />
             {customCols.map((c) => (
-              <col key={c.key} style={{ width: `${colGrid.getWidth(c.key, 135)}px` }} />
+              <col key={c.key} style={{ width: `${colGrid.getWidth(c.key, 125)}px` }} />
             ))}
-            <col style={{ width: `${colGrid.getWidth("qty")}px` }} />
-            <col style={{ width: `${colGrid.getWidth("rate")}px` }} />
-            <col style={{ width: `${colGrid.getWidth("total")}px` }} />
-            {!readOnly && <col style={{ width: "44px" }} />}
+            {groups.map((g) => (
+              <Fragment key={g.id}>
+                <col style={{ width: `${colGrid.getWidth(`g_${g.id}_qty`, 88)}px` }} />
+                <col style={{ width: `${colGrid.getWidth(`g_${g.id}_rate`, 92)}px` }} />
+                <col style={{ width: `${colGrid.getWidth(`g_${g.id}_total`, 116)}px` }} />
+              </Fragment>
+            ))}
+            {!readOnly && <col style={{ width: "42px" }} />}
           </colgroup>
-          {/* Header Row */}
-          <thead>
-              <tr className="border-b border-border bg-surface-sunken/60 text-[11px] font-bold uppercase tracking-wider text-ink-muted">
-                {/* Sr. No. */}
-                <FormResizableTh
-                  colKey="sr_no"
-                  width={colGrid.getWidth("sr_no")}
-                  isResizing={colGrid.resizingKey === "sr_no"}
-                  onResizeStart={colGrid.startResize}
-                  onResetWidth={colGrid.resetWidth}
-                  className="px-2 py-2.5 text-center border-r border-border"
-                >
-                  #
-                </FormResizableTh>
 
-                {/* Column 1: Item / Process Name */}
+          <thead>
+            {/* Tier 1 Header: Sr. No., Item, Custom Cols, plus each "500 Qty." / "1000 Qty." banner */}
+            <tr className="border-b border-border bg-surface-sunken/70 text-[11px] font-bold uppercase tracking-wider text-ink-muted">
+              <FormResizableTh
+                colKey="sr_no"
+                rowSpan={2}
+                width={colGrid.getWidth("sr_no")}
+                isResizing={colGrid.resizingKey === "sr_no"}
+                onResizeStart={colGrid.startResize}
+                onResetWidth={colGrid.resetWidth}
+                className="px-2 py-2 text-center border-r border-border align-bottom"
+              >
+                Sr. No.
+              </FormResizableTh>
+
+              <FormResizableTh
+                colKey="item"
+                rowSpan={2}
+                width={colGrid.getWidth("item")}
+                isResizing={colGrid.resizingKey === "item"}
+                onResizeStart={colGrid.startResize}
+                onResetWidth={colGrid.resetWidth}
+                className="px-3 py-2 border-r border-border align-bottom"
+              >
+                {editingHeaderKey === "item" ? (
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={headerTempText}
+                      onChange={(e) => setHeaderTempText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") handleSaveHeaderEdit("item");
+                        if (e.key === "Escape") setEditingHeaderKey(null);
+                      }}
+                      autoFocus
+                      className="bg-white text-ink text-xs px-2 py-0.5 rounded border border-primary-500 font-medium w-full"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleSaveHeaderEdit("item")}
+                      className="p-1 text-primary-700 hover:bg-primary-50 rounded"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between group">
+                    <span
+                      onClick={() => handleStartEditHeader("item", colItemLabel)}
+                      className="cursor-pointer hover:text-primary-700 flex items-center gap-1.5"
+                      title="Click to rename column header"
+                    >
+                      {colItemLabel}
+                      {!readOnly && (
+                        <Edit2 className="h-3 w-3 opacity-0 group-hover:opacity-100 transition-opacity text-primary-600" />
+                      )}
+                    </span>
+                  </div>
+                )}
+              </FormResizableTh>
+
+              {customCols.map((c) => (
                 <FormResizableTh
-                  colKey="item"
-                  width={colGrid.getWidth("item")}
-                  isResizing={colGrid.resizingKey === "item"}
+                  key={c.key}
+                  colKey={c.key}
+                  rowSpan={2}
+                  width={colGrid.getWidth(c.key, 125)}
+                  isResizing={colGrid.resizingKey === c.key}
                   onResizeStart={colGrid.startResize}
                   onResetWidth={colGrid.resetWidth}
-                  className="px-3.5 py-2.5 border-r border-border"
+                  className="px-2.5 py-2 text-center border-r border-border align-bottom"
                 >
-                  {editingHeaderKey === "item" ? (
+                  {editingHeaderKey === c.key ? (
                     <div className="flex items-center gap-1">
                       <input
                         type="text"
                         value={headerTempText}
                         onChange={(e) => setHeaderTempText(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === "Enter") handleSaveHeaderEdit("item");
+                          if (e.key === "Enter") handleSaveHeaderEdit(c.key);
                           if (e.key === "Escape") setEditingHeaderKey(null);
                         }}
                         autoFocus
-                        className="bg-white text-ink text-xs px-2 py-0.5 rounded border border-primary-500 font-medium w-full"
+                        className="bg-white text-ink text-xs px-1.5 py-0.5 rounded border border-primary-500 font-medium w-full"
                       />
                       <button
                         type="button"
-                        onClick={() => handleSaveHeaderEdit("item")}
+                        onClick={() => handleSaveHeaderEdit(c.key)}
                         className="p-1 text-primary-700 hover:bg-primary-50 rounded"
                       >
                         <Check className="h-3.5 w-3.5" />
@@ -965,220 +1356,201 @@ export function DetailedCostingGrid({
                   ) : (
                     <div className="flex items-center justify-between group">
                       <span
-                        onClick={() => handleStartEditHeader("item", colItemLabel)}
-                        className="cursor-pointer hover:text-primary-700 flex items-center gap-1.5"
+                        onClick={() => handleStartEditHeader(c.key, c.label)}
+                        className="cursor-pointer hover:text-primary-700 truncate"
                         title="Click to rename column header"
                       >
-                        {colItemLabel}
-                        {!readOnly && <Edit2 className="h-3 w-3 opacity-0 group-hover:opacity-100 transition-opacity text-primary-600" />}
+                        {c.label}
                       </span>
+                      {!readOnly && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCustomColumn(c.key)}
+                          className="p-0.5 text-ink-muted hover:text-red-600 rounded opacity-0 group-hover:opacity-100 transition-opacity"
+                          title="Delete column"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
                     </div>
                   )}
                 </FormResizableTh>
+              ))}
 
-                {/* Custom Columns */}
-                {customCols.map((c) => (
-                  <FormResizableTh
-                    key={c.key}
-                    colKey={c.key}
-                    width={colGrid.getWidth(c.key, 135)}
-                    isResizing={colGrid.resizingKey === c.key}
-                    onResizeStart={colGrid.startResize}
-                    onResetWidth={colGrid.resetWidth}
-                    className="px-3 py-2.5 text-center border-r border-border"
+              {/* Quantity Group Headers: e.g. "500 Qty.", "1000 Qty.", "2000 Qty." */}
+              {groups.map((grp, gIdx) => {
+                const isEditingThisGrp = editingGroupId === grp.id;
+                const displayQty = grp.qty ? Number(grp.qty).toLocaleString() : "0";
+                const prevGrp = gIdx > 0 ? groups[gIdx - 1] : null;
+                const prevDisplayQty = prevGrp?.qty ? Number(prevGrp.qty).toLocaleString() : "";
+
+                let copiedCount = 0;
+                let customCount = 0;
+                if (gIdx > 0) {
+                  rows.forEach((r) => {
+                    const c = getCellValue(r, grp.id);
+                    if (c.is_custom === false) copiedCount += 1;
+                    else if (c.qty || c.rate || (c.total && parseFloat(c.total) !== 0)) customCount += 1;
+                  });
+                }
+
+                return (
+                  <th
+                    key={grp.id}
+                    colSpan={3}
+                    className={clsx(
+                      "px-2.5 py-1.5 text-center border-r-2 border-border",
+                      gIdx % 2 === 0
+                        ? "bg-rose-50/70 text-red-700 border-b border-rose-200"
+                        : "bg-emerald-50/70 text-emerald-800 border-b border-emerald-200"
+                    )}
                   >
-                    {editingHeaderKey === c.key ? (
-                      <div className="flex items-center gap-1">
+                    {isEditingThisGrp ? (
+                      <div className="inline-flex items-center gap-1 bg-white rounded border border-primary-500 px-1.5 py-0.5">
                         <input
-                          type="text"
-                          value={headerTempText}
-                          onChange={(e) => setHeaderTempText(e.target.value)}
+                          type="number"
+                          min="1"
+                          step="any"
+                          value={groupQtyTemp}
+                          onChange={(e) => setGroupQtyTemp(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === "Enter") handleSaveHeaderEdit(c.key);
-                            if (e.key === "Escape") setEditingHeaderKey(null);
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              handleSaveGroupQty(grp.id);
+                            }
+                            if (e.key === "Escape") setEditingGroupId(null);
                           }}
                           autoFocus
-                          className="bg-white text-ink text-xs px-1.5 py-0.5 rounded border border-primary-500 font-medium w-full"
+                          className="w-20 text-center font-mono text-xs text-ink focus:outline-none"
                         />
                         <button
                           type="button"
-                          onClick={() => handleSaveHeaderEdit(c.key)}
-                          className="p-1 text-primary-700 hover:bg-primary-50 rounded"
+                          onClick={() => handleSaveGroupQty(grp.id)}
+                          className="text-primary-700 hover:bg-primary-50 rounded p-0.5 cursor-pointer"
+                          title="Save Qty"
                         >
                           <Check className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     ) : (
-                      <div className="flex items-center justify-between group">
-                        <span
-                          onClick={() => handleStartEditHeader(c.key, c.label)}
-                          className="cursor-pointer hover:text-primary-700"
-                          title="Click to rename column header"
-                        >
-                          {c.label}
-                        </span>
-                        {!readOnly && (
+                      <div className="flex flex-col items-center gap-0.5 group relative">
+                        <div className="flex items-center justify-center gap-1.5 w-full relative">
                           <button
                             type="button"
-                            onClick={() => handleDeleteCustomColumn(c.key)}
-                            className="p-1 text-ink-muted hover:text-red-600 rounded opacity-0 group-hover:opacity-100 transition-opacity"
-                            title="Delete column"
+                            disabled={readOnly}
+                            onClick={() => {
+                              if (readOnly) return;
+                              setEditingGroupId(grp.id);
+                              setGroupQtyTemp(grp.qty || "500");
+                            }}
+                            className={clsx(
+                              "inline-flex items-center gap-1 font-extrabold text-[12px] tracking-tight normal-case",
+                              readOnly ? "cursor-default" : "cursor-pointer hover:underline"
+                            )}
+                            title={readOnly ? `${displayQty} Qty.` : "Click to change batch quantity"}
                           >
-                            <X className="h-3 w-3" />
+                            <span>{displayQty} Qty.</span>
+                            {!readOnly && (
+                              <Edit2 className="h-3 w-3 opacity-0 group-hover:opacity-100 transition-opacity" />
+                            )}
                           </button>
+                          {!readOnly && gIdx > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => handleCopyFromPreviousGroup(gIdx)}
+                              className="inline-flex items-center gap-1 rounded border border-amber-300 bg-white/90 px-1.5 py-0.5 text-[9.5px] font-bold normal-case text-amber-900 hover:bg-amber-50 hover:border-amber-400 transition cursor-pointer shadow-2xs"
+                              title={`Copy all row values & margin from ${prevDisplayQty} Qty. (stays synced until edited)`}
+                            >
+                              <Copy className="h-2.5 w-2.5" />
+                              <span>Copy {prevDisplayQty}</span>
+                            </button>
+                          )}
+                          {!readOnly && groups.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteGroup(grp.id)}
+                              className="absolute right-0 p-0.5 rounded text-neutral-400 hover:text-red-600 hover:bg-white/80 opacity-0 group-hover:opacity-100 transition cursor-pointer"
+                              title={`Remove ${displayQty} Qty. group`}
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        {gIdx > 0 && (
+                          <span
+                            className={clsx(
+                              "text-[9.5px] font-semibold normal-case tracking-normal leading-tight",
+                              copiedCount > 0 ? "text-amber-800" : "text-ink-faint"
+                            )}
+                          >
+                            {copiedCount > 0 && customCount === 0
+                              ? `Copied from ${prevDisplayQty} Qty. (until edited)`
+                              : copiedCount > 0 && customCount > 0
+                              ? `Copied from ${prevDisplayQty} Qty. · ${customCount} edited`
+                              : `Custom values (click Copy ${prevDisplayQty} to sync)`}
+                          </span>
                         )}
                       </div>
                     )}
-                  </FormResizableTh>
-                ))}
-
-                {/* Column 2: Qty. */}
-                <FormResizableTh
-                  colKey="qty"
-                  width={colGrid.getWidth("qty")}
-                  isResizing={colGrid.resizingKey === "qty"}
-                  onResizeStart={colGrid.startResize}
-                  onResetWidth={colGrid.resetWidth}
-                  className="px-3 py-2.5 text-right border-r border-border"
-                >
-                  {editingHeaderKey === "qty" ? (
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="text"
-                        value={headerTempText}
-                        onChange={(e) => setHeaderTempText(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") handleSaveHeaderEdit("qty");
-                          if (e.key === "Escape") setEditingHeaderKey(null);
-                        }}
-                        autoFocus
-                        className="bg-white text-ink text-xs px-2 py-0.5 rounded border border-primary-500 font-medium w-full text-right"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleSaveHeaderEdit("qty")}
-                        className="p-1 text-primary-700 hover:bg-primary-50 rounded"
-                      >
-                        <Check className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="flex items-center justify-end gap-1.5 group">
-                      <span
-                        onClick={() => handleStartEditHeader("qty", colQtyLabel)}
-                        className="cursor-pointer hover:text-primary-700 flex items-center gap-1"
-                        title="Click to rename column header"
-                      >
-                        {colQtyLabel}
-                        {!readOnly && <Edit2 className="h-3 w-3 opacity-0 group-hover:opacity-100 transition-opacity text-primary-600" />}
-                      </span>
-                    </div>
-                  )}
-                </FormResizableTh>
-
-                {/* Column 3: Rate */}
-                <FormResizableTh
-                  colKey="rate"
-                  width={colGrid.getWidth("rate")}
-                  isResizing={colGrid.resizingKey === "rate"}
-                  onResizeStart={colGrid.startResize}
-                  onResetWidth={colGrid.resetWidth}
-                  className="px-3 py-2.5 text-right border-r border-border"
-                >
-                  {editingHeaderKey === "rate" ? (
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="text"
-                        value={headerTempText}
-                        onChange={(e) => setHeaderTempText(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") handleSaveHeaderEdit("rate");
-                          if (e.key === "Escape") setEditingHeaderKey(null);
-                        }}
-                        autoFocus
-                        className="bg-white text-ink text-xs px-2 py-0.5 rounded border border-primary-500 font-medium w-full text-right"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleSaveHeaderEdit("rate")}
-                        className="p-1 text-primary-700 hover:bg-primary-50 rounded"
-                      >
-                        <Check className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="flex items-center justify-end gap-1.5 group">
-                      <span
-                        onClick={() => handleStartEditHeader("rate", colRateLabel)}
-                        className="cursor-pointer hover:text-primary-700 flex items-center gap-1"
-                        title="Click to rename column header"
-                      >
-                        {colRateLabel}
-                        {!readOnly && <Edit2 className="h-3 w-3 opacity-0 group-hover:opacity-100 transition-opacity text-primary-600" />}
-                      </span>
-                    </div>
-                  )}
-                </FormResizableTh>
-
-                {/* Column 4: Total Amount */}
-                <FormResizableTh
-                  colKey="total"
-                  width={colGrid.getWidth("total")}
-                  isResizing={colGrid.resizingKey === "total"}
-                  onResizeStart={colGrid.startResize}
-                  onResetWidth={colGrid.resetWidth}
-                  className="px-3 py-2.5 text-right border-r border-border"
-                >
-                  {editingHeaderKey === "total" ? (
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="text"
-                        value={headerTempText}
-                        onChange={(e) => setHeaderTempText(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") handleSaveHeaderEdit("total");
-                          if (e.key === "Escape") setEditingHeaderKey(null);
-                        }}
-                        autoFocus
-                        className="bg-white text-ink text-xs px-2 py-0.5 rounded border border-primary-500 font-medium w-full text-right"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleSaveHeaderEdit("total")}
-                        className="p-1 text-primary-700 hover:bg-primary-50 rounded"
-                      >
-                        <Check className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="flex items-center justify-end gap-1.5 group">
-                      <span
-                        onClick={() => handleStartEditHeader("total", colTotalLabel)}
-                        className="cursor-pointer hover:text-primary-700 flex items-center gap-1"
-                        title="Click to rename column header"
-                      >
-                        {colTotalLabel}
-                        {!readOnly && <Edit2 className="h-3 w-3 opacity-0 group-hover:opacity-100 transition-opacity text-primary-600" />}
-                      </span>
-                    </div>
-                  )}
-                </FormResizableTh>
-
-                {/* Actions Header */}
-                {!readOnly && (
-                  <th className="w-11 px-2 py-2.5 text-center">
-                    <span className="sr-only">Actions</span>
                   </th>
-                )}
-              </tr>
+                );
+              })}
+
+              {!readOnly && (
+                <th rowSpan={2} className="w-[42px] px-1.5 py-2 text-center align-bottom">
+                  <span className="sr-only">Actions</span>
+                </th>
+              )}
+            </tr>
+
+            {/* Tier 2 Sub-Headers: Qty. | Rate | Total Amount under each Quantity Group */}
+            <tr className="border-b-2 border-border bg-surface-sunken/50 text-[10.5px] font-bold uppercase tracking-wider text-ink-muted">
+              {groups.map((grp) => {
+                const qKey = `g_${grp.id}_qty`;
+                const rKey = `g_${grp.id}_rate`;
+                const tKey = `g_${grp.id}_total`;
+                return (
+                  <Fragment key={grp.id}>
+                    <FormResizableTh
+                      colKey={qKey}
+                      width={colGrid.getWidth(qKey, 88)}
+                      isResizing={colGrid.resizingKey === qKey}
+                      onResizeStart={colGrid.startResize}
+                      onResetWidth={colGrid.resetWidth}
+                      className="px-2 py-1.5 text-right border-r border-border"
+                    >
+                      {colQtyLabel}
+                    </FormResizableTh>
+                    <FormResizableTh
+                      colKey={rKey}
+                      width={colGrid.getWidth(rKey, 92)}
+                      isResizing={colGrid.resizingKey === rKey}
+                      onResizeStart={colGrid.startResize}
+                      onResetWidth={colGrid.resetWidth}
+                      className="px-2 py-1.5 text-right border-r border-border"
+                    >
+                      {colRateLabel}
+                    </FormResizableTh>
+                    <FormResizableTh
+                      colKey={tKey}
+                      width={colGrid.getWidth(tKey, 116)}
+                      isResizing={colGrid.resizingKey === tKey}
+                      onResizeStart={colGrid.startResize}
+                      onResetWidth={colGrid.resetWidth}
+                      className="px-2 py-1.5 text-right border-r-2 border-border"
+                    >
+                      {colTotalLabel}
+                    </FormResizableTh>
+                  </Fragment>
+                );
+              })}
+            </tr>
           </thead>
 
-          {/* Table Body in CRM theme */}
+          {/* Table Body */}
           <tbody className="divide-y divide-border">
             {rows.map((row, index) => {
-              const rowTotal = parseFloat(row.total || "0") || 0;
               const isEven = index % 2 === 0;
-
               return (
                 <tr
                   key={row.id || index}
@@ -1192,20 +1564,20 @@ export function DetailedCostingGrid({
                     {index + 1}
                   </td>
 
-                  {/* Column 1: Item / Process Name */}
+                  {/* Item / Process Name */}
                   <td className="p-1.5 border-r border-border">
                     <input
                       type="text"
                       value={row.item_name}
                       disabled={readOnly}
-                      onChange={(e) => handleRowFieldChange(index, "item_name", e.target.value)}
+                      onChange={(e) => handleRowItemChange(index, e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && index === rows.length - 1 && !readOnly) {
                           handleAddRow();
                         }
                       }}
-                      placeholder="e.g. Paper, Print, Matt Lamination, Creasing..."
-                      className="w-full font-medium text-ink bg-transparent hover:bg-white focus:bg-white border border-transparent hover:border-border/80 focus:border-primary-500 rounded px-2.5 py-1 text-xs focus:outline-none transition shadow-none focus:shadow-2xs focus:ring-1 focus:ring-primary-100"
+                      placeholder="e.g. Paper, Print..."
+                      className="w-full font-medium text-ink bg-transparent hover:bg-white focus:bg-white border border-transparent hover:border-border/80 focus:border-primary-500 rounded px-2 py-1 text-xs focus:outline-none transition shadow-none focus:ring-1 focus:ring-primary-100"
                     />
                   </td>
 
@@ -1218,68 +1590,123 @@ export function DetailedCostingGrid({
                         disabled={readOnly}
                         onChange={(e) => handleCustomFieldChange(index, c.key, e.target.value)}
                         placeholder="—"
-                        className="w-full text-center text-ink bg-transparent hover:bg-white focus:bg-white border border-transparent hover:border-border/80 focus:border-primary-500 rounded px-2 py-1 text-xs focus:outline-none transition shadow-none focus:shadow-2xs"
+                        className="w-full text-center text-ink bg-transparent hover:bg-white focus:bg-white border border-transparent hover:border-border/80 focus:border-primary-500 rounded px-2 py-1 text-xs focus:outline-none transition"
                       />
                     </td>
                   ))}
 
-                  {/* Column 2: Qty. */}
-                  <td className="p-1.5 border-r border-border">
-                    <input
-                      type="number"
-                      step="any"
-                      value={row.qty}
-                      disabled={readOnly}
-                      onChange={(e) => handleRowFieldChange(index, "qty", e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && index === rows.length - 1 && !readOnly) {
-                          handleAddRow();
-                        }
-                      }}
-                      placeholder="0"
-                      className="w-full text-right font-mono text-ink bg-transparent hover:bg-white focus:bg-white border border-transparent hover:border-border/80 focus:border-primary-500 rounded px-2 py-1 text-xs focus:outline-none transition shadow-none focus:shadow-2xs focus:ring-1 focus:ring-primary-100"
-                    />
-                  </td>
+                  {/* Quantity Group Triplets: Qty. | Rate | Total Amount */}
+                  {groups.map((grp, gIdx) => {
+                    const cell = getCellValue(row, grp.id);
+                    const isAutoCopied =
+                      gIdx > 0 &&
+                      cell.is_custom === false &&
+                      Boolean(cell.qty || cell.rate || (cell.total && parseFloat(cell.total) !== 0));
+                    const prevDisplayQty =
+                      gIdx > 0 && groups[gIdx - 1]?.qty
+                        ? Number(groups[gIdx - 1].qty).toLocaleString()
+                        : "";
+                    const copyTitle = isAutoCopied
+                      ? `Copied from ${prevDisplayQty} Qty. — change any value to customize`
+                      : undefined;
 
-                  {/* Column 3: Rate */}
-                  <td className="p-1.5 border-r border-border">
-                    <input
-                      type="number"
-                      step="any"
-                      value={row.rate}
-                      disabled={readOnly}
-                      onChange={(e) => handleRowFieldChange(index, "rate", e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && index === rows.length - 1 && !readOnly) {
-                          handleAddRow();
-                        }
-                      }}
-                      placeholder="0.00"
-                      className="w-full text-right font-mono text-ink bg-transparent hover:bg-white focus:bg-white border border-transparent hover:border-border/80 focus:border-primary-500 rounded px-2 py-1 text-xs focus:outline-none transition shadow-none focus:shadow-2xs focus:ring-1 focus:ring-primary-100"
-                    />
-                  </td>
+                    return (
+                      <Fragment key={grp.id}>
+                        <td
+                          className={clsx(
+                            "p-1 border-r border-border",
+                            isAutoCopied && "bg-amber-50/45"
+                          )}
+                        >
+                          <input
+                            type="number"
+                            step="any"
+                            value={cell.qty}
+                            disabled={readOnly}
+                            onChange={(e) =>
+                              handleGroupCellChange(index, grp.id, "qty", e.target.value)
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && index === rows.length - 1 && !readOnly) {
+                                handleAddRow();
+                              }
+                            }}
+                            placeholder="0"
+                            title={copyTitle}
+                            className={clsx(
+                              "w-full text-right font-mono bg-transparent hover:bg-white focus:bg-white border border-transparent hover:border-border/80 focus:border-primary-500 rounded px-1.5 py-1 text-xs focus:outline-none transition",
+                              isAutoCopied ? "italic text-amber-900/90" : "text-ink"
+                            )}
+                          />
+                        </td>
+                        <td
+                          className={clsx(
+                            "p-1 border-r border-border",
+                            isAutoCopied && "bg-amber-50/45"
+                          )}
+                        >
+                          <input
+                            type="number"
+                            step="any"
+                            value={cell.rate}
+                            disabled={readOnly}
+                            onChange={(e) =>
+                              handleGroupCellChange(index, grp.id, "rate", e.target.value)
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && index === rows.length - 1 && !readOnly) {
+                                handleAddRow();
+                              }
+                            }}
+                            placeholder="0.00"
+                            title={copyTitle}
+                            className={clsx(
+                              "w-full text-right font-mono bg-transparent hover:bg-white focus:bg-white border border-transparent hover:border-border/80 focus:border-primary-500 rounded px-1.5 py-1 text-xs focus:outline-none transition",
+                              isAutoCopied ? "italic text-amber-900/90" : "text-ink"
+                            )}
+                          />
+                        </td>
+                        <td
+                          className={clsx(
+                            "p-1 border-r-2 border-border",
+                            isAutoCopied ? "bg-amber-50/60" : "bg-surface-sunken/20"
+                          )}
+                        >
+                          <input
+                            type="number"
+                            step="any"
+                            value={cell.total ?? ""}
+                            disabled={readOnly}
+                            onChange={(e) =>
+                              handleGroupCellChange(index, grp.id, "total", e.target.value)
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && index === rows.length - 1 && !readOnly) {
+                                handleAddRow();
+                              }
+                            }}
+                            placeholder="0.00"
+                            className={clsx(
+                              "w-full text-right font-mono font-bold bg-transparent hover:bg-white focus:bg-white border border-transparent hover:border-border/80 focus:border-primary-500 rounded px-1.5 py-1 text-xs focus:outline-none transition",
+                              isAutoCopied ? "italic text-amber-900/90" : "text-ink"
+                            )}
+                            title={
+                              copyTitle ||
+                              "Total process amount (updates Rate if Qty > 0, or kept as lump sum)"
+                            }
+                          />
+                        </td>
+                      </Fragment>
+                    );
+                  })}
 
-                  {/* Column 4: Total Amount (Editable, updates Rate automatically) */}
-                  <td className="p-1.5 border-r border-border">
-                    <input
-                      type="number"
-                      step="any"
-                      value={row.total}
-                      disabled={readOnly}
-                      onChange={(e) => handleRowFieldChange(index, "total", e.target.value)}
-                      placeholder="0.00"
-                      className="w-full text-right font-mono font-bold text-ink bg-transparent hover:bg-white focus:bg-white border border-transparent hover:border-border/80 focus:border-primary-500 rounded px-2 py-1 text-xs focus:outline-none transition shadow-none focus:shadow-2xs focus:ring-1 focus:ring-primary-100"
-                      title="Total process cost (updates Rate if changed)"
-                    />
-                  </td>
-
-                  {/* Delete Row Button */}
+                  {/* Delete Row */}
                   {!readOnly && (
                     <td className="p-1 text-center">
                       <button
                         type="button"
                         onClick={() => handleDeleteRow(index)}
-                        className="p-1.5 rounded text-ink-faint hover:text-red-600 hover:bg-red-50 transition opacity-0 group-hover:opacity-100 cursor-pointer"
+                        className="p-1 rounded text-ink-faint hover:text-red-600 hover:bg-red-50 transition opacity-0 group-hover:opacity-100 cursor-pointer"
                         title="Delete row"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -1290,137 +1717,161 @@ export function DetailedCostingGrid({
               );
             })}
           </tbody>
-          <tfoot>
-            {/* Footer Row 1: Total Cost */}
-            <tr className="border-t-2 border-border bg-surface-sunken/70 text-xs">
+
+          {/* Excel-Style 5-Row Footer per Quantity Group */}
+          <tfoot className="text-xs">
+            {/* Row 1: Total Amount (Base Cost) */}
+            <tr className="border-t-2 border-border bg-surface-sunken/70">
               <td
-                colSpan={4 + customCols.length}
+                colSpan={2 + customCols.length}
                 className="px-3 py-2 text-right font-extrabold uppercase tracking-wide text-ink border-r border-border"
               >
-                Total Cost
+                Total
               </td>
-              <td className="px-2.5 py-2 text-right font-extrabold font-mono text-red-700 border-r border-border tnum">
-                {formatCurrency(totalCostNumber, currencyCode, 2)}
-              </td>
-              {!readOnly && <td className="px-2 py-2" />}
-            </tr>
-
-            {/* Footer Row 2: Main Sheet Client Quote with Margin (only displayed when Margin % > 0) */}
-            {marginPctNumber > 0 && (
-              <tr className="border-t border-border bg-primary-50/40 text-xs">
-                <td
-                  colSpan={4 + customCols.length}
-                  className="px-3 py-2 text-right font-extrabold uppercase tracking-wide text-primary-700 border-r border-border"
-                >
-                  Main Client Quote (+{marginPctNumber}%)
-                </td>
-                <td className="px-2.5 py-2 text-right font-extrabold font-mono text-primary-700 border-r border-border tnum">
-                  {formatCurrency(baseClientSubtotalNumber, currencyCode, 2)}
-                </td>
-                {!readOnly && <td className="px-2 py-2" />}
-              </tr>
-            )}
-          </tfoot>
-        </table>
-      </div>
-
-      {/* Summary Bar: Base Cost, Margin %, Saved Bulk Quote Chips & Combined Client Subtotal */}
-      <div className="rounded-xl border border-border bg-surface-sunken/60 px-4 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 text-xs">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <div className="flex items-center gap-1.5 font-extrabold uppercase tracking-wide text-ink">
-            <Calculator className="h-4 w-4 text-primary-600 shrink-0" />
-            <span>Summary</span>
-            <span className="text-[10.5px] font-bold text-ink-muted">({currencyCode})</span>
-          </div>
-
-          <div className="h-4 w-px bg-border hidden sm:block" />
-
-          <div className="flex items-center gap-1.5">
-            <span className="font-bold text-red-600 uppercase text-[11px]">Base Cost:</span>
-            <span className="font-extrabold font-mono text-red-600 text-sm tnum">
-              {formatCurrency(totalCostNumber, currencyCode, 2)}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <span className="font-semibold text-ink">Margin %:</span>
-            <input
-              type="number"
-              step="any"
-              min="0"
-              disabled={readOnly}
-              value={data.margin_percent || "0"}
-              onChange={(e) => updateDataAndRecalculate({ margin_percent: e.target.value })}
-              placeholder="0"
-              className="w-16 text-right font-mono text-xs text-ink bg-white border border-border rounded px-2 py-1 focus:border-primary-500 focus:outline-none"
-            />
-          </div>
-
-          {/* Saved Bulk Quote Chips */}
-          {bulkQuotes.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2 pl-2 border-l border-border">
-              {bulkQuotes.map((bq, idx) => {
-                const qtyNum = parseFloat(bq.target_qty || "0") || 0;
-                const bqTotal = parseFloat(bq.client_subtotal || bq.total_cost || "0") || 0;
-                const bqRate = parseFloat(bq.client_rate || bq.cost_per_unit || "0") || 0;
-                const chipLabel =
-                  bq.label?.trim() ||
-                  (qtyNum > 0 ? `${qtyNum.toLocaleString()} pcs` : `Bulk #${idx + 1}`);
-
+              {groups.map((grp) => {
+                const baseTot = parseFloat(grp.total_cost || "0") || 0;
                 return (
-                  <div
-                    key={bq.id}
-                    className="group/chip inline-flex items-center rounded-lg border border-emerald-300 bg-white hover:border-emerald-500 hover:bg-emerald-50/40 shadow-2xs transition"
-                  >
-                    <button
-                      type="button"
-                      disabled={readOnly}
-                      onClick={() => {
-                        setEditingBulkQuote(bq);
-                        setBulkModalOpen(true);
-                      }}
-                      className={clsx(
-                        "inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-ink",
-                        readOnly ? "cursor-default" : "cursor-pointer"
-                      )}
-                      title={
-                        readOnly
-                          ? `${chipLabel}: ${formatCurrency(bqTotal, currencyCode, 2)}`
-                          : `Click to view / edit ${chipLabel} bulk quote`
-                      }
+                  <Fragment key={grp.id}>
+                    <td
+                      colSpan={2}
+                      className="px-2.5 py-2 text-right font-bold text-ink-muted border-r border-border"
                     >
-                      <span className="font-mono font-extrabold text-emerald-800">
-                        {chipLabel}
-                      </span>
-                      {bqRate > 0 && (
-                        <>
-                          <span className="text-ink-faint">·</span>
-                          <span className="font-mono text-ink-muted tnum">
-                            {formatCurrency(bqRate, currencyCode, 2)}/pc
-                          </span>
-                        </>
-                      )}
-                      <span className="text-ink-faint">·</span>
-                      <span className="font-mono font-extrabold text-primary-700 tnum">
-                        {formatCurrency(bqTotal, currencyCode, 2)}
-                      </span>
-                    </button>
-                    {!readOnly && (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteBulkQuote(bq.id)}
-                        className="pr-2 pl-0.5 py-1 text-ink-faint hover:text-red-600 transition cursor-pointer"
-                        title={`Remove ${chipLabel} bulk quote`}
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    )}
-                  </div>
+                      Total Amount
+                    </td>
+                    <td className="px-2.5 py-2 text-right font-extrabold font-mono text-red-700 border-r-2 border-border tnum">
+                      {formatCurrency(baseTot, currencyCode, 2)}
+                    </td>
+                  </Fragment>
                 );
               })}
-            </div>
-          )}
-        </div>
+              {!readOnly && <td className="px-1.5 py-2" />}
+            </tr>
+
+            {/* Row 2: Per Pic. Rate (Base Cost / pc) */}
+            <tr className="border-t border-border bg-white">
+              <td
+                colSpan={2 + customCols.length}
+                className="px-3 py-1.5 border-r border-border"
+              />
+              {groups.map((grp) => {
+                const costPerPc = parseFloat(grp.cost_per_unit || "0") || 0;
+                return (
+                  <Fragment key={grp.id}>
+                    <td
+                      colSpan={2}
+                      className="px-2.5 py-1.5 text-right font-semibold text-ink-muted border-r border-border"
+                    >
+                      Per Pic. Rate
+                    </td>
+                    <td className="px-2.5 py-1.5 text-right font-bold font-mono text-ink border-r-2 border-border tnum">
+                      {formatCurrency(costPerPc, currencyCode, 2)}
+                    </td>
+                  </Fragment>
+                );
+              })}
+              {!readOnly && <td className="px-1.5 py-1.5" />}
+            </tr>
+
+            {/* Row 3: Margin % (Editable per Quantity Group, two-way synced with Margin Rs.) */}
+            <tr className="border-t border-border bg-surface-sunken/30">
+              <td
+                colSpan={2 + customCols.length}
+                className="px-3 py-1.5 border-r border-border"
+              />
+              {groups.map((grp) => (
+                <Fragment key={grp.id}>
+                  <td
+                    colSpan={2}
+                    className="px-2.5 py-1.5 text-right font-semibold text-ink border-r border-border"
+                  >
+                    Margin %
+                  </td>
+                  <td className="p-1 border-r-2 border-border">
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      disabled={readOnly}
+                      value={grp.margin_percent ?? "0"}
+                      onChange={(e) =>
+                        handleGroupMarginChange(grp.id, "percent", e.target.value)
+                      }
+                      placeholder="0"
+                      className="w-full text-right font-mono text-xs font-semibold text-ink bg-white border border-border rounded px-2 py-1 focus:border-primary-500 focus:outline-none"
+                    />
+                  </td>
+                </Fragment>
+              ))}
+              {!readOnly && <td className="px-1.5 py-1.5" />}
+            </tr>
+
+            {/* Row 4: Margin Rs. (Editable per Quantity Group, two-way synced with Margin %) */}
+            <tr className="border-t border-border bg-white">
+              <td
+                colSpan={2 + customCols.length}
+                className="px-3 py-1.5 border-r border-border"
+              />
+              {groups.map((grp) => (
+                <Fragment key={grp.id}>
+                  <td
+                    colSpan={2}
+                    className="px-2.5 py-1.5 text-right font-semibold text-ink border-r border-border"
+                  >
+                    Margin Rs.
+                  </td>
+                  <td className="p-1 border-r-2 border-border">
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      disabled={readOnly}
+                      value={grp.margin_amount ?? "0.00"}
+                      onChange={(e) =>
+                        handleGroupMarginChange(grp.id, "amount", e.target.value)
+                      }
+                      placeholder="0.00"
+                      className="w-full text-right font-mono text-xs font-semibold text-ink bg-white border border-border rounded px-2 py-1 focus:border-primary-500 focus:outline-none"
+                    />
+                  </td>
+                </Fragment>
+              ))}
+              {!readOnly && <td className="px-1.5 py-1.5" />}
+            </tr>
+
+            {/* Row 5: Total (Final Client Total + Client Per Pc Rate) */}
+            <tr className="border-t-2 border-border bg-primary-50/40">
+              <td
+                colSpan={2 + customCols.length}
+                className="px-3 py-2 border-r border-border"
+              />
+              {groups.map((grp) => {
+                const clientTotal = parseFloat(grp.client_subtotal || grp.total_cost || "0") || 0;
+                const clientRate = parseFloat(grp.client_rate || grp.cost_per_unit || "0") || 0;
+                return (
+                  <Fragment key={grp.id}>
+                    <td
+                      colSpan={2}
+                      className="px-2.5 py-2 text-right border-r border-border"
+                    >
+                      <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                        <span className="text-[10.5px] font-mono font-bold text-emerald-700 tnum">
+                          ({formatCurrency(clientRate, currencyCode, 2)}/pc)
+                        </span>
+                        <span className="font-extrabold uppercase tracking-wide text-primary-700">
+                          Total :
+                        </span>
+                      </div>
+                    </td>
+                    <td className="px-2.5 py-2 text-right font-black font-mono text-primary-700 text-[13px] border-r-2 border-border tnum">
+                      {formatCurrency(clientTotal, currencyCode, 2)}
+                    </td>
+                  </Fragment>
+                );
+              })}
+              {!readOnly && <td className="px-1.5 py-2" />}
+            </tr>
+          </tfoot>
+        </table>
       </div>
 
       {/* Costing Production Specs & Internal Notes */}
@@ -1440,31 +1891,6 @@ export function DetailedCostingGrid({
           className="w-full rounded-lg border border-border bg-white px-3 py-2 text-xs text-ink placeholder:italic placeholder:text-ink-faint focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-100 transition shadow-2xs resize-y"
         />
       </div>
-
-      {/* Full Detailed Costing Sheet Modal for Adding / Editing Bulk Quotes */}
-      {!readOnly && (
-        <BulkQuoteModal
-          open={bulkModalOpen}
-          initialQuote={editingBulkQuote}
-          mainRows={rows}
-          mainCustomColumns={customCols}
-          mainMarginPercent={data.margin_percent || "0"}
-          colLabels={{
-            item: colItemLabel,
-            qty: colQtyLabel,
-            rate: colRateLabel,
-            total: colTotalLabel,
-          }}
-          quickProcesses={quickProcesses}
-          currencyCode={currencyCode}
-          onClose={() => {
-            setBulkModalOpen(false);
-            setEditingBulkQuote(null);
-          }}
-          onSave={handleSaveBulkQuote}
-          onDelete={handleDeleteBulkQuote}
-        />
-      )}
     </div>
   );
 }

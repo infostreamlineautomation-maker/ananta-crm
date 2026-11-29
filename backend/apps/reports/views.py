@@ -78,7 +78,9 @@ def _date_range(request):
 def _date_filtered_orders(request, date_from=None, date_to=None):
     if date_from is None and date_to is None:
         date_from, date_to = _date_range(request)
-    qs = Order.objects.filter(organization=request.organization)
+    qs = Order.objects.filter(
+        organization=request.organization, approval_status=Order.APPROVAL_APPROVED
+    )
     if date_from:
         qs = qs.filter(date__gte=date_from)
     if date_to:
@@ -123,7 +125,9 @@ def sales_by_product(request):
     org = request.organization
     base_curr = org.default_currency_code if org else "INR"
     conv_item = _converted_item_expr(org, base_curr)
-    qs = OrderItem.objects.filter(order__organization=org)
+    qs = OrderItem.objects.filter(
+        order__organization=org, order__approval_status=Order.APPROVAL_APPROVED
+    )
     if date_from:
         qs = qs.filter(order__date__gte=date_from)
     if date_to:
@@ -206,8 +210,18 @@ def analytics(request):
     product_id_param = request.query_params.get("product_id")
 
     # Current period orders
-    orders_qs = Order.objects.filter(organization=org, date__gte=start_date, date__lte=end_date)
-    prev_orders_qs = Order.objects.filter(organization=org, date__gte=prev_start_date, date__lte=prev_end_date)
+    orders_qs = Order.objects.filter(
+        organization=org,
+        approval_status=Order.APPROVAL_APPROVED,
+        date__gte=start_date,
+        date__lte=end_date,
+    )
+    prev_orders_qs = Order.objects.filter(
+        organization=org,
+        approval_status=Order.APPROVAL_APPROVED,
+        date__gte=prev_start_date,
+        date__lte=prev_end_date,
+    )
 
     if client_id_param:
         orders_qs = orders_qs.filter(client_id=client_id_param)

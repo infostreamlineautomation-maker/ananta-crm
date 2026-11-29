@@ -30,7 +30,7 @@ class NotificationViewSet(ModuleViewSet):
             client = getattr(user, "linked_client", None)
             if not client:
                 return qs.none()
-            return qs.filter(order__client=client)
+            return qs.filter(order__client=client).exclude(event_type=Notification.CLIENT_ORDER_REQUESTED)
         if can_view_all_orders(user):
             return qs
         return qs.filter(order__created_by=user) | qs.filter(order__is_visible_to_staff=True)

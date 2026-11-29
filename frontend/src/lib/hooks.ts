@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { apiFetch, ApiError, ConvertedTotals, CostingTotals, CurrencyTotalItem, Paginated } from "./api";
+import { apiFetch, ApiError, ConvertedTotals, CostingTotals, CurrencyTotalItem, OrderRequestCounts, Paginated } from "./api";
 
 function isPaginated<T>(res: T[] | Paginated<T>): res is Paginated<T> {
   return !Array.isArray(res);
@@ -59,6 +59,8 @@ export function useInfinitePaginatedList<T>(basePath: string) {
     currency_totals?: Record<string, CurrencyTotalItem>;
     converted_totals?: ConvertedTotals;
     costing_totals?: CostingTotals;
+    pending_approval_count?: number;
+    request_counts?: OrderRequestCounts;
   }>({});
 
   useEffect(() => {
@@ -82,6 +84,8 @@ export function useInfinitePaginatedList<T>(basePath: string) {
             currency_totals: res.currency_totals,
             converted_totals: res.converted_totals,
             costing_totals: res.costing_totals,
+            pending_approval_count: res.pending_approval_count,
+            request_counts: res.request_counts,
           });
         }
       })

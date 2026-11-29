@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from django.conf import settings
 from django.db import models
 
 from apps.core.models import AuditedModel
@@ -26,6 +27,13 @@ class Order(AuditedModel):
         (PAYMENT_ADVANCE, "Advance"),
         (PAYMENT_PARTIAL, "Partial"),
         (PAYMENT_PAID, "Paid"),
+    ]
+
+    APPROVAL_APPROVED, APPROVAL_PENDING, APPROVAL_REJECTED = "approved", "pending_approval", "rejected"
+    APPROVAL_STATUS_CHOICES = [
+        (APPROVAL_APPROVED, "Approved"),
+        (APPROVAL_PENDING, "Pending Approval"),
+        (APPROVAL_REJECTED, "Rejected"),
     ]
 
     organization = models.ForeignKey("organizations.Organization", on_delete=models.PROTECT, related_name="orders")
@@ -59,6 +67,20 @@ class Order(AuditedModel):
     delivery_status = models.CharField(max_length=20, choices=DELIVERY_STATUS_CHOICES, default=PENDING)
     payment_status = models.CharField(max_length=20, choices=PAYMENT_STATUS_CHOICES, default=PAYMENT_PENDING)
     paid_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"), help_text="Amount received/collected so far")
+
+    approval_status = models.CharField(
+        max_length=25, choices=APPROVAL_STATUS_CHOICES, default=APPROVAL_APPROVED
+    )
+    submitted_by_client = models.BooleanField(default=False)
+    rejection_reason = models.TextField(blank=True, default="")
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="approved_orders",
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
 
     is_visible_to_staff = models.BooleanField(default=True)
     columns_config = models.JSONField(

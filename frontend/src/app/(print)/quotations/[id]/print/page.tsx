@@ -732,18 +732,23 @@ export default function QuotationPrintPage() {
                   </thead>
                   <tbody>
                     {quotation.detailed_costing_data.rows
-                      .filter((r) => r.item_name && r.item_name.trim().length > 0)
+                      .filter(
+                        (r) =>
+                          (r.item_name && r.item_name.trim().length > 0) ||
+                          (parseFloat(r.total || "0") || 0) > 0
+                      )
                       .map((r, idx) => {
                         const rowQty = parseFloat(r.qty) || 0;
                         const rowRate = parseFloat(r.rate) || 0;
-                        const rowTotal = parseFloat(r.total || "0") || rowQty * rowRate;
+                        const rowTotal =
+                          rowQty > 0 ? rowQty * rowRate : parseFloat(r.total || "0") || 0;
                         return (
                           <tr key={r.id || idx} className="border-b border-black">
                             <td className="border-r border-black px-2 py-2 print:py-1.5 text-center font-medium">
                               {idx + 1}
                             </td>
                             <td className="border-r border-black px-3 py-2 print:py-1.5 text-left font-bold text-black">
-                              {r.item_name}
+                              {r.item_name?.trim() || `Process #${idx + 1}`}
                             </td>
                             {(quotation.detailed_costing_data?.custom_columns || []).map((col) => (
                               <td key={col.key} className="border-r border-black px-3 py-2 print:py-1.5 text-center font-medium">
@@ -751,10 +756,10 @@ export default function QuotationPrintPage() {
                               </td>
                             ))}
                             <td className="border-r border-black px-2 py-2 print:py-1.5 text-center font-medium">
-                              {r.qty || "0"}
+                              {r.qty && rowQty > 0 ? r.qty : "—"}
                             </td>
                             <td className="border-r border-black px-3 py-2 print:py-1.5 text-center font-medium tnum">
-                              {formatCurrency(rowRate, currency, 2)}
+                              {rowRate > 0 ? formatCurrency(rowRate, currency, 2) : "—"}
                             </td>
                             <td className="px-3 py-2 print:py-1.5 text-right font-bold tnum">
                               {formatCurrency(rowTotal, currency, 2)}
@@ -790,7 +795,8 @@ export default function QuotationPrintPage() {
                               colSpan={2 + (dData.custom_columns?.length || 0) + 2}
                               className="border-r border-black px-3 py-2 print:py-1.5 text-right uppercase tracking-wider font-black text-black"
                             >
-                              SELECTED QUOTE ({Number(activeCol.qty).toLocaleString()} PCS @{" "}
+                              {compCols.length > 1 ? "PRIMARY QUOTE" : "CLIENT QUOTE"} (
+                              {Number(activeCol.qty).toLocaleString()} PCS @{" "}
                               {formatCurrency(parseFloat(activeCol.client_rate || activeCol.cost_per_unit || "0"), currency, 2)}/PC):
                             </td>
                             <td className="px-3 py-2 print:py-1.5 text-right font-black tnum text-black text-sm">
