@@ -133,6 +133,19 @@ class DynamicQueryFilterBackend(BaseFilterBackend):
                 q_object &= (Q(supplier_products__product__product_name__icontains=val) | Q(product_details__icontains=val))
                 continue
 
+            if raw_key in ("supplier", "supplier_name", "col__supplier", "col__supplier_name") and model._meta.model_name in ("order", "quotation", "costing"):
+                if raw_key in ("supplier", "col__supplier") and val.isdigit():
+                    q_object &= (Q(supplier_id=int(val)) | Q(suppliers__id=int(val)))
+                elif "," in val and raw_key in ("supplier", "col__supplier") and all(p.strip().isdigit() for p in val.split(",") if p.strip()):
+                    ids = [int(p.strip()) for p in val.split(",") if p.strip()]
+                    q_object &= (Q(supplier_id__in=ids) | Q(suppliers__id__in=ids))
+                else:
+                    q_object &= (
+                        Q(supplier__supplier_name__icontains=val)
+                        | Q(suppliers__supplier_name__icontains=val)
+                    )
+                continue
+
             field_expr = raw_key[5:] if raw_key.startswith("col__") else raw_key
             parts = field_expr.split("__")
 
@@ -187,7 +200,7 @@ class DynamicQueryFilterBackend(BaseFilterBackend):
                             q_object &= Q(**{f"{resolved_path}": val})
                 continue
 
-        return queryset.filter(q_object)
+        return queryset.filter(q_object).distinct() if q_object else queryset
 
     def _get_model_field(self, model, field_path: str):
         """Returns the django model field object if field_path is valid, else None."""

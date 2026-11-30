@@ -57,6 +57,7 @@ import { Card, CardHeader } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Field, Input, Select, Textarea } from "@/components/ui/Field";
 import { Combobox } from "@/components/ui/Combobox";
+import { MultiSupplierSelect } from "@/components/ui/MultiSupplierSelect";
 import { SlideOver } from "@/components/ui/SlideOver";
 import { ClientForm } from "../clients/page";
 import { SupplierForm } from "../suppliers/page";
@@ -235,7 +236,13 @@ export function QuotationForm({
   );
   const [client, setClient] = useState<number | "">(quotation?.client ?? "");
   const [project, setProject] = useState<number | "">(quotation?.project ?? initialProjectId ?? "");
-  const [supplierId, setSupplierId] = useState<number | "">(quotation?.supplier ?? "");
+  const [supplierIds, setSupplierIds] = useState<number[]>(() =>
+    quotation?.suppliers && quotation.suppliers.length > 0
+      ? quotation.suppliers
+      : quotation?.supplier
+      ? [quotation.supplier]
+      : []
+  );
   const [subject, setSubject] = useState(quotation?.subject ?? "");
   const [toName, setToName] = useState(quotation?.to_name ?? "");
   const [toAddress, setToAddress] = useState(quotation?.to_address ?? "");
@@ -466,7 +473,7 @@ export function QuotationForm({
     () => ({
       client,
       project,
-      supplierId,
+      supplierIds,
       subject,
       toName,
       toAddress,
@@ -494,7 +501,7 @@ export function QuotationForm({
     [
       client,
       project,
-      supplierId,
+      supplierIds,
       subject,
       toName,
       toAddress,
@@ -552,7 +559,14 @@ export function QuotationForm({
     return (
       client !== (quotation.client ?? "") ||
       project !== (quotation.project ?? "") ||
-      supplierId !== (quotation.supplier ?? "") ||
+      JSON.stringify(supplierIds) !==
+        JSON.stringify(
+          quotation.suppliers && quotation.suppliers.length > 0
+            ? quotation.suppliers
+            : quotation.supplier
+            ? [quotation.supplier]
+            : []
+        ) ||
       subject !== (quotation.subject ?? "") ||
       toName !== (quotation.to_name ?? "") ||
       toAddress !== (quotation.to_address ?? "") ||
@@ -566,7 +580,7 @@ export function QuotationForm({
       showAmountInPdf !== initialShowAmount ||
       attachments.length !== (quotation.attachments?.length ?? 0)
     );
-  }, [quotation, client, project, supplierId, subject, toName, toAddress, quotationDate, status, adminRemarks, introText, notes, items, attachments, showSubtotalInPdf, showProfitInPdf, showAmountInPdf]);
+  }, [quotation, client, project, supplierIds, subject, toName, toAddress, quotationDate, status, adminRemarks, introText, notes, items, attachments, showSubtotalInPdf, showProfitInPdf, showAmountInPdf]);
 
   const {
     draftSavedAt,
@@ -580,7 +594,8 @@ export function QuotationForm({
     onRestore: (draft) => {
       if (draft.client !== undefined) setClient(draft.client);
       if (draft.project !== undefined) setProject(draft.project);
-      if (draft.supplierId !== undefined) setSupplierId(draft.supplierId);
+      if (Array.isArray(draft.supplierIds)) setSupplierIds(draft.supplierIds);
+      else if ((draft as Record<string, any>).supplierId) setSupplierIds([Number((draft as Record<string, any>).supplierId)]);
       if (draft.subject !== undefined) setSubject(draft.subject);
       if (draft.toName !== undefined) setToName(draft.toName);
       if (draft.toAddress !== undefined) setToAddress(draft.toAddress);
@@ -612,7 +627,13 @@ export function QuotationForm({
     if (quotation) {
       setClient(quotation.client ?? "");
       setProject(quotation.project ?? initialProjectId ?? "");
-      setSupplierId(quotation.supplier ?? "");
+      setSupplierIds(
+        quotation.suppliers && quotation.suppliers.length > 0
+          ? quotation.suppliers
+          : quotation.supplier
+          ? [quotation.supplier]
+          : []
+      );
       setSubject(quotation.subject ?? "");
       setToName(quotation.to_name ?? "");
       setToAddress(quotation.to_address ?? "");
@@ -653,7 +674,7 @@ export function QuotationForm({
     } else {
       setClient("");
       setProject(initialProjectId ?? "");
-      setSupplierId("");
+      setSupplierIds([]);
       setSubject("");
       setToName("");
       setToAddress("");
@@ -687,7 +708,10 @@ export function QuotationForm({
     if (data.to_name) setToName(data.to_name);
     if (data.to_address) setToAddress(data.to_address);
     if (data.subject) setSubject(data.subject);
-    if (data.supplier_id) setSupplierId(data.supplier_id);
+    if (data.supplier_id) {
+      const sid = Number(data.supplier_id);
+      setSupplierIds((prev) => (prev.includes(sid) ? prev : [...prev, sid]));
+    }
     if (data.intro_text) setIntroText(data.intro_text);
     if (data.notes) setNotes(data.notes);
     if (data.admin_remarks) setAdminRemarks(data.admin_remarks);
@@ -894,11 +918,13 @@ export function QuotationForm({
       apiFetch<Supplier>(`/api/suppliers/${justSupplier.id}/`)
         .then((s) => {
           setSuppliers((prev) => (prev.some((x) => x.id === s.id) ? prev : [s, ...prev]));
-          setSupplierId(Number(s.id));
-          toast.success(`Supplier "${s.supplier_name}" selected.`);
+          setSupplierIds((prev) => (prev.includes(Number(s.id)) ? prev : [...prev, Number(s.id)]));
+          toast.success(`Supplier "${s.supplier_name}" added.`);
         })
         .catch(() => {
-          setSupplierId(Number(justSupplier.id));
+          setSupplierIds((prev) =>
+            prev.includes(Number(justSupplier.id)) ? prev : [...prev, Number(justSupplier.id)]
+          );
         });
     }
   }, []);
@@ -1325,7 +1351,8 @@ export function QuotationForm({
         quote_format: quoteFormat,
         client,
         project: project || null,
-        supplier: supplierId || null,
+        supplier: supplierIds[0] || null,
+        suppliers: supplierIds,
         to_name: toName,
         to_address: toAddress,
         subject,
@@ -1877,30 +1904,18 @@ export function QuotationForm({
               </strong>
             </div>
 
-            {quoteFormat === "costing" && (
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-ink-muted whitespace-nowrap">Supplier:</span>
-                <div className="w-64 sm:w-80 flex items-center gap-1.5">
-                  <div className="flex-1">
-                    <Combobox
-                      value={supplierId || null}
-                      onChange={(v) => setSupplierId(v ? Number(v) : "")}
-                      options={supplierOptions}
-                      placeholder="Search or select supplier..."
-                      onAddNew={() => setQuickAddSupplierOpen(true)}
-                      addNewLabel="Add new supplier"
-                    />
-                  </div>
-                  {supplierId ? (
-                    <button
-                      type="button"
-                      onClick={() => setSupplierId("")}
-                      className="p-2 rounded-md text-ink-faint hover:text-primary-600 hover:bg-surface transition-colors cursor-pointer border border-border"
-                      title="Clear supplier"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  ) : null}
+            {!isClientUser && (
+              <div className="flex items-start sm:items-center gap-2">
+                <span className="text-xs font-semibold text-ink-muted whitespace-nowrap pt-2.5 sm:pt-0">Suppliers:</span>
+                <div className="w-72 sm:w-96">
+                  <MultiSupplierSelect
+                    values={supplierIds}
+                    onChange={setSupplierIds}
+                    options={supplierOptions}
+                    placeholder="Select one or more suppliers..."
+                    onAddNew={() => setQuickAddSupplierOpen(true)}
+                    addNewLabel="Add new supplier"
+                  />
                 </div>
               </div>
             )}
@@ -3285,7 +3300,9 @@ export function QuotationForm({
             setQuickAddSupplierOpen(false);
             if (savedSupplier) {
               setSuppliers((prev) => [savedSupplier, ...prev]);
-              setSupplierId(savedSupplier.id);
+              setSupplierIds((prev) =>
+                prev.includes(savedSupplier.id) ? prev : [...prev, savedSupplier.id]
+              );
             } else {
               reloadSuppliers();
             }

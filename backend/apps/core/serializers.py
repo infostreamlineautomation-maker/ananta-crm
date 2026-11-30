@@ -96,4 +96,32 @@ class SameOrganizationFieldsMixin:
                 value = attrs.get(field)
                 if value is not None and value.organization_id != organization.id:
                     raise serializers.ValidationError({field: f"That {field} doesn't belong to the active organization."})
+            for sup in attrs.get("suppliers") or []:
+                if sup.organization_id != organization.id:
+                    raise serializers.ValidationError({"suppliers": "All selected suppliers must belong to the active organization."})
         return attrs
+
+
+def collect_supplier_names(obj, use_company_fallback: bool = False) -> list[str]:
+    """Return ordered list of unique supplier display names from M2M `suppliers` with FK fallback."""
+    names: list[str] = []
+    seen: set[int] = set()
+    for sup in obj.suppliers.all():
+        label = (sup.company_name if use_company_fallback and sup.company_name else sup.supplier_name) or sup.supplier_name
+        if sup.id not in seen and label:
+            seen.add(sup.id)
+            names.append(label)
+    if not names and getattr(obj, "supplier", None):
+        sup = obj.supplier
+        label = (sup.company_name if use_company_fallback and sup.company_name else sup.supplier_name) or sup.supplier_name
+        if label:
+            names.append(label)
+    return names
+
+
+def sync_suppliers_m2m(instance, suppliers_list, supplier_explicitly_set: bool) -> None:
+    """Keep M2M `suppliers` and primary FK `supplier` aligned on save."""
+    if suppliers_list is not None:
+        instance.suppliers.set(suppliers_list)
+    elif supplier_explicitly_set:
+        instance.suppliers.set([instance.supplier] if instance.supplier_id else [])

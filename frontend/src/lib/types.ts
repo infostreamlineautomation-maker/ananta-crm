@@ -63,6 +63,8 @@ export interface OrderDetail {
   rates_preview?: string;
   supplier: number | null;
   supplier_name: string | null;
+  suppliers?: number[];
+  supplier_names?: string[];
   delivery_time?: string;
   description: string;
   columns_config: QuotationColumn[];
@@ -389,6 +391,8 @@ export interface QuotationDetail {
   project_name: string | null;
   supplier?: number | null;
   supplier_name?: string | null;
+  suppliers?: number[];
+  supplier_names?: string[];
   to_name: string;
   to_address: string;
   subject: string;
@@ -433,6 +437,8 @@ export interface QuotationSummary {
   project_name?: string | null;
   supplier?: number | null;
   supplier_name?: string | null;
+  suppliers?: number[];
+  supplier_names?: string[];
   to_name?: string | null;
   to_address?: string | null;
   subject: string;
@@ -489,6 +495,8 @@ export interface CostingDetail {
   project_name: string | null;
   supplier: number | null;
   supplier_display: string | null;
+  suppliers?: number[];
+  supplier_names?: string[];
   product: number | null;
   product_display: string | null;
   product_names?: string | null;
@@ -526,6 +534,8 @@ export interface OrderSummary {
   rates_preview?: string;
   supplier: number | null;
   supplier_name: string | null;
+  suppliers?: number[];
+  supplier_names?: string[];
   delivery_time?: string;
   description?: string;
   items?: OrderItemDetail[];

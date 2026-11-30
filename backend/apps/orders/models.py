@@ -47,6 +47,7 @@ class Order(AuditedModel):
     supplier = models.ForeignKey(
         "suppliers.Supplier", null=True, blank=True, on_delete=models.SET_NULL, related_name="orders"
     )
+    suppliers = models.ManyToManyField("suppliers.Supplier", blank=True, related_name="multi_orders")
     delivery_time = models.CharField(max_length=200, blank=True, help_text="e.g. Aje Joie chhe print thai ne")
     description = models.TextField(blank=True)
 

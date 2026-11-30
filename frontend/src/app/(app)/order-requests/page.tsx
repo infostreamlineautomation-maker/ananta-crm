@@ -25,7 +25,8 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
-import { Field, Input, Select, Textarea } from "@/components/ui/Field";
+import { Field, Input, Textarea } from "@/components/ui/Field";
+import { MultiSupplierSelect } from "@/components/ui/MultiSupplierSelect";
 import { ClientNameDisplay } from "@/components/ui/ClientNameDisplay";
 import { TH, TD, TR, TableState } from "@/components/ui/Table";
 
@@ -47,7 +48,7 @@ export default function OrderRequestsPage() {
   const [acceptTarget, setAcceptTarget] = useState<OrderSummary | null>(null);
   const [acceptRate, setAcceptRate] = useState<string>("0");
   const [acceptTaxPercent, setAcceptTaxPercent] = useState<string>("0");
-  const [acceptSupplier, setAcceptSupplier] = useState<string>("");
+  const [acceptSuppliers, setAcceptSuppliers] = useState<number[]>([]);
   const [acceptStartProduction, setAcceptStartProduction] = useState<boolean>(true);
   const [submitting, setSubmitting] = useState(false);
 
@@ -98,7 +99,13 @@ export default function OrderRequestsPage() {
     setAcceptTarget(order);
     setAcceptRate(Number(firstRate) > 0 ? String(firstRate) : "0");
     setAcceptTaxPercent(order.tax_percent ? String(order.tax_percent) : "0");
-    setAcceptSupplier(order.supplier ? String(order.supplier) : "");
+    setAcceptSuppliers(
+      order.suppliers && order.suppliers.length > 0
+        ? order.suppliers
+        : order.supplier
+        ? [order.supplier]
+        : []
+    );
     setAcceptStartProduction(true);
   }
 
@@ -115,8 +122,8 @@ export default function OrderRequestsPage() {
       if (acceptTaxPercent.trim() !== "") {
         payload.tax_percent = acceptTaxPercent.trim();
       }
-      if (acceptSupplier) {
-        payload.supplier = Number(acceptSupplier);
+      if (acceptSuppliers.length > 0) {
+        payload.suppliers = acceptSuppliers;
       }
 
       const updated = await apiFetch<OrderSummary>(`/api/orders/${acceptTarget.id}/accept/`, {
@@ -490,18 +497,17 @@ export default function OrderRequestsPage() {
               </Field>
             </div>
 
-            <Field label="Assign Supplier (optional)">
-              <Select
-                value={acceptSupplier}
-                onChange={(e) => setAcceptSupplier(e.target.value)}
-              >
-                <option value="">-- Select Supplier Later --</option>
-                {suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.supplier_name}
-                  </option>
-                ))}
-              </Select>
+            <Field label="Assign Suppliers (optional)">
+              <MultiSupplierSelect
+                values={acceptSuppliers}
+                onChange={setAcceptSuppliers}
+                options={suppliers.map((s) => ({
+                  value: s.id,
+                  label: s.rating ? `${s.supplier_name} (Grade ${s.rating})` : s.supplier_name,
+                  sublabel: s.company_name || undefined,
+                }))}
+                placeholder="Select one or more suppliers..."
+              />
             </Field>
 
             <label className="flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer select-none">

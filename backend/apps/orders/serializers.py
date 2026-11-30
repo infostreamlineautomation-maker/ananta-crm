@@ -4,7 +4,8 @@ from django.db import transaction
 from rest_framework import serializers
 
 from apps.catalog.models import Product
-from apps.core.serializers import SameOrganizationFieldsMixin
+from apps.core.serializers import SameOrganizationFieldsMixin, collect_supplier_names, sync_suppliers_m2m
+from apps.suppliers.models import Supplier
 
 from .models import Order, OrderImage, OrderItem
 
@@ -60,7 +61,11 @@ class OrderSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializer):
     images = OrderImageSerializer(many=True, read_only=True)
     client_name = serializers.CharField(source="client.client_name", read_only=True)
     company_name = serializers.CharField(source="client.company.company_name", read_only=True, default=None)
-    supplier_name = serializers.CharField(source="supplier.supplier_name", read_only=True)
+    supplier_name = serializers.SerializerMethodField()
+    suppliers = serializers.PrimaryKeyRelatedField(
+        many=True, queryset=Supplier.objects.all(), required=False
+    )
+    supplier_names = serializers.SerializerMethodField()
     project_name = serializers.CharField(source="project.name", read_only=True)
     created_by_name = serializers.CharField(source="created_by.username", read_only=True)
     approved_by_name = serializers.CharField(source="approved_by.username", read_only=True, default=None)
@@ -74,7 +79,7 @@ class OrderSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializer):
         model = Order
         fields = [
             "id", "order_no", "date", "client", "client_name", "company_name", "project", "project_name",
-            "project_title", "product_names", "total_qty", "rates_preview", "supplier", "supplier_name", "delivery_time",
+            "project_title", "product_names", "total_qty", "rates_preview", "supplier", "supplier_name", "suppliers", "supplier_names", "delivery_time",
             "description", "columns_config", "tax_percent", "subtotal", "tax_amount", "grand_total",
             "currency_code", "exchange_rate", "base_currency_code",
             "delivery_status", "payment_status", "paid_amount", "due_amount", "is_visible_to_staff",
@@ -96,6 +101,7 @@ class OrderSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializer):
             if getattr(user, "linked_client_id", None):
                 data["client"] = user.linked_client_id
             data["supplier"] = None
+            data["suppliers"] = []
             data["tax_percent"] = "0"
             data["delivery_status"] = Order.PENDING
             data["payment_status"] = Order.PAYMENT_PENDING
@@ -120,9 +126,18 @@ class OrderSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializer):
             # Mask internal supplier identity and internal flags for portal clients
             ret.pop("supplier", None)
             ret.pop("supplier_name", None)
+            ret.pop("suppliers", None)
+            ret.pop("supplier_names", None)
             ret.pop("is_visible_to_staff", None)
             ret.pop("copied_from", None)
         return ret
+
+    def get_supplier_names(self, obj):
+        return collect_supplier_names(obj)
+
+    def get_supplier_name(self, obj):
+        names = collect_supplier_names(obj)
+        return ", ".join(names) if names else None
 
     def get_product_names(self, obj):
         names = [item.product.product_name for item in obj.items.all() if item.product]
@@ -180,6 +195,10 @@ class OrderSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializer):
     @transaction.atomic
     def create(self, validated_data):
         items_data = validated_data.pop("items")
+        suppliers_data = validated_data.pop("suppliers", None)
+        if suppliers_data is not None:
+            validated_data["supplier"] = suppliers_data[0] if suppliers_data else None
+        supplier_provided = "supplier" in validated_data or suppliers_data is not None
         organization = validated_data["organization"]
         items_data = self._resolve_items_products(
             items_data, organization, validated_data.get("created_by")
@@ -202,6 +221,7 @@ class OrderSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializer):
         else:
             order.order_no = next_number(order.organization, getattr(order.organization, "order_prefix", "AG/"))
         order.save()
+        sync_suppliers_m2m(order, suppliers_data, supplier_provided)
         for i, item_data in enumerate(items_data):
             OrderItem.objects.create(order=order, sort_order=i, **item_data)
         order.recalc_totals()
@@ -232,6 +252,10 @@ class OrderSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializer):
     @transaction.atomic
     def update(self, instance, validated_data):
         items_data = validated_data.pop("items", None)
+        suppliers_data = validated_data.pop("suppliers", None)
+        supplier_provided = "supplier" in validated_data
+        if suppliers_data is not None:
+            validated_data["supplier"] = suppliers_data[0] if suppliers_data else None
         organization = instance.organization
         if "currency_code" in validated_data and validated_data["currency_code"] != instance.currency_code:
             from apps.core.forex import get_exchange_rate
@@ -244,6 +268,7 @@ class OrderSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializer):
         if instance.payment_status == Order.PAYMENT_PAID and (instance.paid_amount is None or instance.paid_amount == 0):
             instance.paid_amount = instance.grand_total or Decimal("0")
         instance.save()
+        sync_suppliers_m2m(instance, suppliers_data, supplier_provided)
         if items_data is not None:
             resolved_items = self._resolve_items_products(
                 items_data, organization, validated_data.get("updated_by") or instance.created_by

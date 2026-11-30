@@ -20,12 +20,18 @@ from .serializers import CostingSerializer
 class CostingFilter(django_filters.FilterSet):
     client_group = django_filters.NumberFilter(field_name="client__groups__id", distinct=True)
     company_name = django_filters.CharFilter(field_name="client__company__company_name", lookup_expr="icontains")
+    supplier = django_filters.NumberFilter(method="filter_supplier")
     product = django_filters.CharFilter(method="filter_product")
     product_name = django_filters.CharFilter(method="filter_product")
 
     class Meta:
         model = Costing
         fields = ["supplier", "client", "project", "client_group", "company_name"]
+
+    def filter_supplier(self, queryset, name, value):
+        if not value:
+            return queryset
+        return queryset.filter(Q(supplier_id=value) | Q(suppliers__id=value)).distinct()
 
     def filter_product(self, queryset, name, value):
         val = (value or "").strip()
@@ -43,7 +49,7 @@ class CostingFilter(django_filters.FilterSet):
 class CostingViewSet(SoftDeleteModuleViewSet):
     queryset = Costing.objects.select_related(
         "supplier", "product", "client", "client__company", "project"
-    ).prefetch_related("items", "items__product", "files")
+    ).prefetch_related("items", "items__product", "files", "suppliers")
     serializer_class = CostingSerializer
     module_name = COSTING
     filter_backends = [DjangoFilterBackend, SearchFilter, CRMOrderingFilter, DynamicQueryFilterBackend]
@@ -53,6 +59,7 @@ class CostingViewSet(SoftDeleteModuleViewSet):
         "client__client_name",
         "client__company__company_name",
         "supplier__supplier_name",
+        "suppliers__supplier_name",
         "product__product_name",
         "items__product__product_name",
         "items__product_name",
@@ -182,6 +189,9 @@ class CostingViewSet(SoftDeleteModuleViewSet):
                 file_size=cf.file_size,
                 category=cf.category,
             )
+        new_costing.suppliers.set(
+            list(source.suppliers.all()) or ([source.supplier] if source.supplier else [])
+        )
 
         from apps.core.models import ActivityLog
         try:

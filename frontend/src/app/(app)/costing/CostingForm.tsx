@@ -37,6 +37,7 @@ import { Button } from "@/components/ui/Button";
 import { SlideOver } from "@/components/ui/SlideOver";
 import { Field, Input, Textarea } from "@/components/ui/Field";
 import { Combobox } from "@/components/ui/Combobox";
+import { MultiSupplierSelect } from "@/components/ui/MultiSupplierSelect";
 import { ImageLightboxModal } from "@/components/ui/ImageLightboxModal";
 import { ClientForm } from "../clients/page";
 import { SupplierForm } from "../suppliers/page";
@@ -126,7 +127,13 @@ export function CostingForm({ costing }: { costing?: CostingDetail; initialProje
   const [activeProductRowIndex, setActiveProductRowIndex] = useState<number | null>(null);
 
   const [costingDate, setCostingDate] = useState(costing?.costing_date ?? new Date().toISOString().slice(0, 10));
-  const [supplier, setSupplier] = useState<number | "">(costing?.supplier ?? "");
+  const [supplierIds, setSupplierIds] = useState<number[]>(() =>
+    costing?.suppliers && costing.suppliers.length > 0
+      ? costing.suppliers
+      : costing?.supplier
+      ? [costing.supplier]
+      : []
+  );
   const [client, setClient] = useState<number | "">(costing?.client ?? "");
   const [description, setDescription] = useState(costing?.description ?? "");
   const [columns, setColumns] = useState<QuotationColumn[]>(costing?.columns_config ?? []);
@@ -187,11 +194,13 @@ export function CostingForm({ costing }: { costing?: CostingDetail; initialProje
       apiFetch<Supplier>(`/api/suppliers/${justSupplier.id}/`)
         .then((s) => {
           setSuppliers((prev) => (prev.some((x) => x.id === s.id) ? prev : [s, ...prev]));
-          setSupplier(Number(s.id));
-          toast.success(`Supplier "${s.supplier_name}" selected.`);
+          setSupplierIds((prev) => (prev.includes(Number(s.id)) ? prev : [...prev, Number(s.id)]));
+          toast.success(`Supplier "${s.supplier_name}" added.`);
         })
         .catch(() => {
-          setSupplier(Number(justSupplier.id));
+          setSupplierIds((prev) =>
+            prev.includes(Number(justSupplier.id)) ? prev : [...prev, Number(justSupplier.id)]
+          );
         });
     }
 
@@ -252,12 +261,12 @@ export function CostingForm({ costing }: { costing?: CostingDetail; initialProje
     () => ({
       costingDate,
       client,
-      supplier,
+      supplierIds,
       items,
       description,
       columns,
     }),
-    [costingDate, client, supplier, items, description, columns]
+    [costingDate, client, supplierIds, items, description, columns]
   );
 
   const isDirty = useMemo(() => {
@@ -271,10 +280,10 @@ export function CostingForm({ costing }: { costing?: CostingDetail; initialProje
           Number(it.client_rate || 0) > 0 ||
           Number(it.quantity || 1) !== 1
       );
-      return Boolean(client || supplier || description || hasItemData || columns.length > 0);
+      return Boolean(client || supplierIds.length > 0 || description || hasItemData || columns.length > 0);
     }
     return true;
-  }, [costing, client, supplier, items, description, columns]);
+  }, [costing, client, supplierIds, items, description, columns]);
 
   const {
     draftSavedAt,
@@ -288,7 +297,8 @@ export function CostingForm({ costing }: { costing?: CostingDetail; initialProje
     onRestore: (draft) => {
       if (draft.costingDate !== undefined) setCostingDate(draft.costingDate);
       if (draft.client !== undefined) setClient(draft.client);
-      if (draft.supplier !== undefined) setSupplier(draft.supplier);
+      if (Array.isArray(draft.supplierIds)) setSupplierIds(draft.supplierIds);
+      else if ((draft as Record<string, any>).supplier) setSupplierIds([Number((draft as Record<string, any>).supplier)]);
       if (Array.isArray(draft.items) && draft.items.length > 0) setItems(draft.items);
       if (draft.description !== undefined) setDescription(draft.description);
       if (Array.isArray(draft.columns)) setColumns(draft.columns);
@@ -441,8 +451,8 @@ export function CostingForm({ costing }: { costing?: CostingDetail; initialProje
   function handleFormSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!supplier || !client) {
-      setError("Pick (or add new) a client and supplier before saving.");
+    if (supplierIds.length === 0 || !client) {
+      setError("Pick (or add new) a client and at least one supplier before saving.");
       return;
     }
     if (items.length === 0) {
@@ -464,7 +474,8 @@ export function CostingForm({ costing }: { costing?: CostingDetail; initialProje
       const firstProdId = items.find((it) => Boolean(it.product))?.product || null;
       const payload = {
         costing_date: costingDate,
-        supplier,
+        supplier: supplierIds[0] || null,
+        suppliers: supplierIds,
         client,
         product: firstProdId,
         files: files.map((f) => ({
@@ -550,12 +561,12 @@ export function CostingForm({ costing }: { costing?: CostingDetail; initialProje
               addNewLabel="Add new client"
             />
           </Field>
-          <Field label="Supplier / Vendor" required hint="Pick existing or add new">
-            <Combobox
-              value={supplier || null}
-              onChange={(v) => setSupplier(Number(v))}
+          <Field label="Suppliers / Vendors" required hint="Select one or more suppliers, or add new">
+            <MultiSupplierSelect
+              values={supplierIds}
+              onChange={setSupplierIds}
               options={supplierOptions}
-              placeholder="Select supplier..."
+              placeholder="Select suppliers..."
               onAddNew={() => setQuickAdd("supplier")}
               addNewLabel="Add new supplier"
             />
@@ -1268,7 +1279,9 @@ export function CostingForm({ costing }: { costing?: CostingDetail; initialProje
                 if (prev.some((s) => s.id === newSupplier.id)) return prev;
                 return [...prev, newSupplier];
               });
-              setSupplier(newSupplier.id);
+              setSupplierIds((prev) =>
+                prev.includes(newSupplier.id) ? prev : [...prev, newSupplier.id]
+              );
             }
           }}
         />

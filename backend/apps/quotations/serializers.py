@@ -4,7 +4,8 @@ import uuid
 from django.core.files.base import ContentFile
 from rest_framework import serializers
 
-from apps.core.serializers import SameOrganizationFieldsMixin
+from apps.core.serializers import SameOrganizationFieldsMixin, collect_supplier_names, sync_suppliers_m2m
+from apps.suppliers.models import Supplier
 
 from .models import Quotation, QuotationAttachment, QuotationItem
 
@@ -111,7 +112,11 @@ class QuotationSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializ
     company_name = serializers.CharField(source="client.company.company_name", read_only=True, default=None)
     client_address = serializers.CharField(source="client.address", read_only=True, default="")
     project_name = serializers.CharField(source="project.name", read_only=True)
-    supplier_name = serializers.CharField(source="supplier.company_name", read_only=True, default=None)
+    supplier_name = serializers.SerializerMethodField()
+    suppliers = serializers.PrimaryKeyRelatedField(
+        many=True, queryset=Supplier.objects.all(), required=False
+    )
+    supplier_names = serializers.SerializerMethodField()
     subtotal = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     total_supplier_cost = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
     total_profit = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
@@ -121,7 +126,7 @@ class QuotationSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializ
         model = Quotation
         fields = [
             "id", "quotation_no", "quotation_date", "quote_format", "client", "client_name", "company_name", "client_address",
-            "project", "project_name", "supplier", "supplier_name", "to_name", "to_address",
+            "project", "project_name", "supplier", "supplier_name", "suppliers", "supplier_names", "to_name", "to_address",
             "subject", "intro_text", "notes", "footer_content", "whatsapp_message", "admin_remarks", "attachments",
             "col_qty_label", "col_rate_label", "col_labels",
             "columns_config", "detailed_costing_data", "currency_code", "exchange_rate", "base_currency_code", "status",
@@ -164,8 +169,17 @@ class QuotationSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializ
             ret.pop("total_profit", None)
             ret.pop("supplier", None)
             ret.pop("supplier_name", None)
+            ret.pop("suppliers", None)
+            ret.pop("supplier_names", None)
             ret.pop("admin_remarks", None)
         return ret
+
+    def get_supplier_names(self, obj):
+        return collect_supplier_names(obj)
+
+    def get_supplier_name(self, obj):
+        names = collect_supplier_names(obj, use_company_fallback=True)
+        return ", ".join(names) if names else None
 
     def validate_items(self, value):
         quote_format = self.initial_data.get("quote_format") or getattr(self.instance, "quote_format", "")
@@ -228,6 +242,10 @@ class QuotationSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializ
     def create(self, validated_data):
         items_data = validated_data.pop("items")
         attachments_data = validated_data.pop("attachments", None)
+        suppliers_data = validated_data.pop("suppliers", None)
+        if suppliers_data is not None:
+            validated_data["supplier"] = suppliers_data[0] if suppliers_data else None
+        supplier_provided = "supplier" in validated_data or suppliers_data is not None
         raw_attachments = self.initial_data.get("attachments", [])
         organization = validated_data["organization"]
         if not validated_data.get("currency_code"):
@@ -244,6 +262,7 @@ class QuotationSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializ
         quotation = Quotation(**validated_data)
         quotation.quotation_no = next_number(organization, organization.quotation_prefix, doc_type="quotation")
         quotation.save()
+        sync_suppliers_m2m(quotation, suppliers_data, supplier_provided)
         for i, item_data in enumerate(items_data):
             if item_data.get("image") == "__KEEP_EXISTING__":
                 item_data["image"] = None
@@ -263,6 +282,10 @@ class QuotationSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializ
     def update(self, instance, validated_data):
         items_data = validated_data.pop("items", None)
         attachments_data = validated_data.pop("attachments", None)
+        suppliers_data = validated_data.pop("suppliers", None)
+        supplier_provided = "supplier" in validated_data
+        if suppliers_data is not None:
+            validated_data["supplier"] = suppliers_data[0] if suppliers_data else None
         raw_attachments = self.initial_data.get("attachments", [])
         organization = instance.organization
         if "currency_code" in validated_data and validated_data["currency_code"] != instance.currency_code:
@@ -274,6 +297,7 @@ class QuotationSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializ
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         instance.save()
+        sync_suppliers_m2m(instance, suppliers_data, supplier_provided)
         if items_data is not None:
             existing_items = list(instance.items.all())
             instance.items.all().delete()

@@ -30,8 +30,14 @@ class QuotationFilter(django_filters.FilterSet):
     date_to = django_filters.DateFilter(field_name="quotation_date", lookup_expr="lte")
     country = django_filters.NumberFilter(field_name="client__country_id")
     client_group = django_filters.NumberFilter(field_name="client__groups__id", distinct=True)
-    supplier = django_filters.NumberFilter(field_name="supplier_id")
+    supplier = django_filters.NumberFilter(method="filter_supplier")
     quote_format = django_filters.ChoiceFilter(choices=Quotation.FORMAT_CHOICES)
+
+    def filter_supplier(self, queryset, name, value):
+        if not value:
+            return queryset
+        from django.db.models import Q
+        return queryset.filter(Q(supplier_id=value) | Q(suppliers__id=value)).distinct()
 
     class Meta:
         model = Quotation
@@ -51,12 +57,12 @@ class QuotationFilter(django_filters.FilterSet):
 
 
 class QuotationViewSet(SoftDeleteModuleViewSet):
-    queryset = Quotation.objects.select_related("client", "project", "supplier").prefetch_related("items", "attachments")
+    queryset = Quotation.objects.select_related("client", "project", "supplier").prefetch_related("items", "attachments", "suppliers")
     serializer_class = QuotationSerializer
     module_name = QUOTATIONS
     filter_backends = [DjangoFilterBackend, SearchFilter, CRMOrderingFilter, DynamicQueryFilterBackend]
     filterset_class = QuotationFilter
-    search_fields = ["quotation_no", "subject", "to_name", "client__client_name", "client__company__company_name"]
+    search_fields = ["quotation_no", "subject", "to_name", "client__client_name", "client__company__company_name", "supplier__supplier_name", "suppliers__supplier_name"]
 
     def get_queryset(self):
         from django.db.models import DecimalField, F, Sum, Value
@@ -250,6 +256,10 @@ class QuotationViewSet(SoftDeleteModuleViewSet):
             created_by=request.user,
         )
 
+        new_quotation.suppliers.set(
+            list(source.suppliers.all()) or ([source.supplier] if source.supplier else [])
+        )
+
         for i, item in enumerate(source.items.all()):
             QuotationItem.objects.create(
                 quotation=new_quotation,
@@ -432,6 +442,9 @@ class QuotationViewSet(SoftDeleteModuleViewSet):
                 sort_order=i,
             )
         order.recalc_totals()
+        order.suppliers.set(
+            list(quotation.suppliers.all()) or ([quotation.supplier] if quotation.supplier else [])
+        )
 
         # Mark quotation as Accepted (Won)
         prev_quote_status = quotation.status

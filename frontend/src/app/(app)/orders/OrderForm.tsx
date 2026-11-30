@@ -18,6 +18,7 @@ import { Card, CardHeader } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Field, Input, Select, Textarea } from "@/components/ui/Field";
 import { Combobox } from "@/components/ui/Combobox";
+import { MultiSupplierSelect } from "@/components/ui/MultiSupplierSelect";
 import { SlideOver } from "@/components/ui/SlideOver";
 import { ClientForm } from "../clients/page";
 import { SupplierForm } from "../suppliers/page";
@@ -90,7 +91,13 @@ export function OrderForm({
   const [client, setClient] = useState<number | "">(order?.client ?? "");
   const [projectTitle, setProjectTitle] = useState(order?.project_title ?? "");
   const [currencyCode, setCurrencyCode] = useState(order?.currency_code ?? "");
-  const [supplier, setSupplier] = useState<number | "">(order?.supplier ?? "");
+  const [supplierIds, setSupplierIds] = useState<number[]>(() =>
+    order?.suppliers && order.suppliers.length > 0
+      ? order.suppliers
+      : order?.supplier
+      ? [order.supplier]
+      : []
+  );
   const [deliveryTime, setDeliveryTime] = useState(order?.delivery_time ?? "");
 
   // Single Item States
@@ -179,7 +186,8 @@ export function OrderForm({
         if (d.client) setClient(d.client);
         if (d.projectTitle) setProjectTitle(d.projectTitle);
         if (d.currencyCode) setCurrencyCode(d.currencyCode);
-        if (d.supplier) setSupplier(d.supplier);
+        if (Array.isArray(d.supplierIds)) setSupplierIds(d.supplierIds);
+        else if (d.supplier) setSupplierIds([Number(d.supplier)]);
         if (d.deliveryTime) setDeliveryTime(d.deliveryTime);
         if (d.productId) setProductId(d.productId);
         if (d.qty) setQty(d.qty);
@@ -213,7 +221,7 @@ export function OrderForm({
           client,
           projectTitle,
           currencyCode,
-          supplier,
+          supplierIds,
           deliveryTime,
           productId,
           qty,
@@ -243,7 +251,7 @@ export function OrderForm({
     client,
     projectTitle,
     currencyCode,
-    supplier,
+    supplierIds,
     deliveryTime,
     productId,
     qty,
@@ -281,7 +289,7 @@ export function OrderForm({
     setClient("");
     setProjectTitle("");
     setCurrencyCode("");
-    setSupplier("");
+    setSupplierIds([]);
     setDeliveryTime("");
     setProductId("");
     setQty("1");
@@ -330,8 +338,10 @@ export function OrderForm({
             if (prev.some((s) => s.id === newSup.id)) return prev;
             return [newSup, ...prev];
           });
-          setSupplier(Number(newSup.id));
-          toast.success(`Supplier "${newSup.company_name || newSup.supplier_name}" selected.`);
+          setSupplierIds((prev) =>
+            prev.includes(Number(newSup.id)) ? prev : [...prev, Number(newSup.id)]
+          );
+          toast.success(`Supplier "${newSup.company_name || newSup.supplier_name}" added.`);
         })
         .catch(() => {});
     }
@@ -476,7 +486,8 @@ export function OrderForm({
         client,
         project_title: projectTitle,
         currency_code: effectiveCurrency,
-        supplier: supplier || null,
+        supplier: supplierIds[0] || null,
+        suppliers: supplierIds,
         delivery_time: deliveryTime,
         description: description,
         columns_config: columns,
@@ -1190,12 +1201,12 @@ export function OrderForm({
               </div>
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <Field label="Vendor / Supplier (optional)">
-                  <Combobox
-                    value={supplier || null}
-                    onChange={(v) => setSupplier(Number(v))}
+                <Field label="Vendors / Suppliers (optional)" hint="You can assign multiple suppliers to this job">
+                  <MultiSupplierSelect
+                    values={supplierIds}
+                    onChange={setSupplierIds}
                     options={supplierOptions}
-                    placeholder="Select vendor / supplier..."
+                    placeholder="Select vendors / suppliers..."
                     onAddNew={readOnly ? undefined : () => setQuickAddSupplierOpen(true)}
                     addNewLabel="Add new supplier"
                     disabled={readOnly}
@@ -1419,7 +1430,9 @@ export function OrderForm({
             setQuickAddSupplierOpen(false);
             if (savedSupplier) {
               setSuppliers((prev) => [savedSupplier, ...prev]);
-              setSupplier(savedSupplier.id);
+              setSupplierIds((prev) =>
+                prev.includes(savedSupplier.id) ? prev : [...prev, savedSupplier.id]
+              );
             }
             reloadSuppliers();
           }}

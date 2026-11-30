@@ -15,7 +15,10 @@ class Costing(AuditedModel, SoftDeleteModel):
     project = models.ForeignKey(
         "projects.Project", null=True, blank=True, on_delete=models.SET_NULL, related_name="costings"
     )
-    supplier = models.ForeignKey("suppliers.Supplier", on_delete=models.PROTECT, related_name="costings")
+    supplier = models.ForeignKey(
+        "suppliers.Supplier", null=True, blank=True, on_delete=models.PROTECT, related_name="costings"
+    )
+    suppliers = models.ManyToManyField("suppliers.Supplier", blank=True, related_name="multi_costings")
     product = models.ForeignKey("catalog.Product", null=True, blank=True, on_delete=models.SET_NULL, related_name="costings")
     client = models.ForeignKey("clients.Client", on_delete=models.PROTECT, related_name="costings")
     file = models.FileField(upload_to="costings/files/", null=True, blank=True)

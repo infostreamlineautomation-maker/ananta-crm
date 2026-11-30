@@ -6,7 +6,7 @@ from rest_framework import serializers
 
 from apps.catalog.models import Product
 from apps.clients.models import Client
-from apps.core.serializers import SameOrganizationFieldsMixin
+from apps.core.serializers import SameOrganizationFieldsMixin, collect_supplier_names, sync_suppliers_m2m
 from apps.suppliers.models import Supplier
 
 from .models import Costing, CostingFile, CostingItem
@@ -121,7 +121,11 @@ class CostingSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializer
     product_name = serializers.CharField(write_only=True, required=False, allow_blank=True)
     client_name = serializers.CharField(write_only=True, required=False, allow_blank=True)
 
-    supplier_display = serializers.CharField(source="supplier.supplier_name", read_only=True)
+    supplier_display = serializers.SerializerMethodField()
+    suppliers = serializers.PrimaryKeyRelatedField(
+        many=True, queryset=Supplier.objects.all(), required=False
+    )
+    supplier_names = serializers.SerializerMethodField()
     product_display = serializers.SerializerMethodField()
     product_names = serializers.SerializerMethodField()
     client_display = serializers.CharField(source="client.client_name", read_only=True)
@@ -140,7 +144,7 @@ class CostingSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializer
         model = Costing
         fields = [
             "id", "costing_date", "project", "project_name",
-            "supplier", "supplier_name", "supplier_display",
+            "supplier", "supplier_name", "supplier_display", "suppliers", "supplier_names",
             "product", "product_name", "product_display", "product_names",
             "client", "client_name", "client_display", "company_name",
             "file", "file_name", "files",
@@ -149,6 +153,13 @@ class CostingSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializer
         ]
         extra_kwargs = {"supplier": {"required": False}, "product": {"required": False, "allow_null": True}, "client": {"required": False}}
         read_only_fields = ["is_deleted", "created_by", "created_at", "updated_at"]
+
+    def get_supplier_names(self, obj):
+        return collect_supplier_names(obj)
+
+    def get_supplier_display(self, obj):
+        names = collect_supplier_names(obj)
+        return ", ".join(names) if names else ""
 
     def _collect_product_names(self, obj):
         names = []
@@ -175,12 +186,21 @@ class CostingSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializer
         return value
 
     def _resolve(self, validated_data, organization):
+        suppliers_list = validated_data.pop("suppliers", None)
         supplier = validated_data.pop("supplier", None)
         supplier_name = validated_data.pop("supplier_name", "").strip()
-        if not supplier and supplier_name:
+        if suppliers_list is not None:
+            supplier = suppliers_list[0] if suppliers_list else None
+        elif not supplier and supplier_name:
             supplier, _ = Supplier.objects.get_or_create(
                 organization=organization, supplier_name__iexact=supplier_name, defaults={"supplier_name": supplier_name, "organization": organization}
             )
+            suppliers_list = [supplier]
+        elif supplier:
+            suppliers_list = [supplier]
+        elif self.instance is not None and self.partial:
+            supplier = self.instance.supplier
+            suppliers_list = None
         validated_data["supplier"] = supplier
 
         product = validated_data.pop("product", None)
@@ -197,11 +217,13 @@ class CostingSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializer
             client, _ = Client.objects.get_or_create(
                 organization=organization, client_name__iexact=client_name, defaults={"client_name": client_name, "organization": organization}
             )
+        elif not client and self.instance is not None and self.partial:
+            client = self.instance.client
         validated_data["client"] = client
 
         if not (validated_data["supplier"] and validated_data["client"]):
-            raise serializers.ValidationError("Supplier and client are required (pick one or type a new name).")
-        return validated_data
+            raise serializers.ValidationError("At least one supplier and client are required (pick or type a new name).")
+        return validated_data, suppliers_list
 
     def _create_items(self, costing, items_data, organization):
         first_product = None
@@ -274,8 +296,9 @@ class CostingSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializer
             validated_data["file_name"] = ""
         if "description" in validated_data and validated_data["description"] is None:
             validated_data["description"] = ""
-        validated_data = self._resolve(validated_data, organization)
+        validated_data, suppliers_list = self._resolve(validated_data, organization)
         costing = Costing.objects.create(**validated_data)
+        sync_suppliers_m2m(costing, suppliers_list, False)
         self._create_items(costing, items_data, organization)
         if files_data is not None:
             self._handle_files(costing, files_data, raw_files)
@@ -291,10 +314,11 @@ class CostingSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializer
             validated_data["file_name"] = ""
         if "description" in validated_data and validated_data["description"] is None:
             validated_data["description"] = ""
-        validated_data = self._resolve(validated_data, instance.organization)
+        validated_data, suppliers_list = self._resolve(validated_data, instance.organization)
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         instance.save()
+        sync_suppliers_m2m(instance, suppliers_list, False)
         if items_data is not None:
             instance.items.all().delete()
             self._create_items(instance, items_data, instance.organization)

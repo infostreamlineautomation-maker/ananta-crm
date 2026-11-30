@@ -44,6 +44,7 @@ class Quotation(AuditedModel, SoftDeleteModel):
     supplier = models.ForeignKey(
         "suppliers.Supplier", null=True, blank=True, on_delete=models.SET_NULL, related_name="quotations"
     )
+    suppliers = models.ManyToManyField("suppliers.Supplier", blank=True, related_name="multi_quotations")
     to_name = models.CharField(max_length=200, blank=True)
     to_address = models.TextField(blank=True)
     subject = models.CharField(max_length=250, blank=True)

@@ -77,7 +77,8 @@ class OrderFilter(django_filters.FilterSet):
     project_title = django_filters.CharFilter(field_name="project_title", lookup_expr="icontains")
     client_name = django_filters.CharFilter(field_name="client__client_name", lookup_expr="icontains")
     company_name = django_filters.CharFilter(field_name="client__company__company_name", lookup_expr="icontains")
-    supplier_name = django_filters.CharFilter(field_name="supplier__supplier_name", lookup_expr="icontains")
+    supplier = django_filters.NumberFilter(method="filter_supplier")
+    supplier_name = django_filters.CharFilter(method="filter_supplier_name")
     delivery_time = django_filters.CharFilter(field_name="delivery_time", lookup_expr="icontains")
     description = django_filters.CharFilter(field_name="description", lookup_expr="icontains")
     currency_code = django_filters.CharFilter(field_name="currency_code", lookup_expr="iexact")
@@ -125,6 +126,20 @@ class OrderFilter(django_filters.FilterSet):
     client_group = django_filters.NumberFilter(field_name="client__groups__id", distinct=True)
     product = django_filters.CharFilter(field_name="items__product__product_name", lookup_expr="icontains", distinct=True)
     product_name = django_filters.CharFilter(field_name="items__product__product_name", lookup_expr="icontains", distinct=True)
+
+    def filter_supplier(self, queryset, name, value):
+        if not value:
+            return queryset
+        return queryset.filter(db_models.Q(supplier_id=value) | db_models.Q(suppliers__id=value)).distinct()
+
+    def filter_supplier_name(self, queryset, name, value):
+        val = (value or "").strip()
+        if not val:
+            return queryset
+        return queryset.filter(
+            db_models.Q(supplier__supplier_name__icontains=val)
+            | db_models.Q(suppliers__supplier_name__icontains=val)
+        ).distinct()
 
     class Meta:
         model = Order
@@ -189,7 +204,7 @@ class OrderViewSet(ModuleViewSet):
     module_name = ORDERS
     filter_backends = [DjangoFilterBackend, SearchFilter, CRMOrderingFilter, DynamicQueryFilterBackend]
     filterset_class = OrderFilter
-    search_fields = ["order_no", "description", "client__client_name", "client__company__company_name", "items__product__product_name", "project_title"]
+    search_fields = ["order_no", "description", "client__client_name", "client__company__company_name", "items__product__product_name", "project_title", "supplier__supplier_name", "suppliers__supplier_name"]
 
     def check_permissions(self, request):
         if getattr(self, "action", None) in ("accept", "reject"):
@@ -217,7 +232,7 @@ class OrderViewSet(ModuleViewSet):
             annotated_due_amount=due_expr,
         ).select_related(
             "client", "client__company", "supplier", "project", "created_by", "approved_by"
-        ).prefetch_related("items__product", "images")
+        ).prefetch_related("items__product", "images", "suppliers")
         has_project = self.request.query_params.get("has_project")
         if has_project == "true":
             qs = qs.filter(project__isnull=False)
@@ -620,15 +635,27 @@ class OrderViewSet(ModuleViewSet):
             except Exception:
                 return Response({"detail": "Invalid tax_percent value."}, status=400)
 
-        if "supplier" in request.data:
+        suppliers_to_sync = None
+        if "suppliers" in request.data and isinstance(request.data.get("suppliers"), list):
+            sup_ids = [s for s in request.data.get("suppliers") if s not in (None, "")]
+            sups = list(Supplier.objects.filter(id__in=sup_ids, organization=order.organization))
+            if len(sups) != len(set(sup_ids)):
+                return Response({"detail": "All selected suppliers must belong to this organization."}, status=400)
+            id_map = {s.id: s for s in sups}
+            ordered_sups = [id_map[int(sid)] for sid in sup_ids if int(sid) in id_map]
+            order.supplier = ordered_sups[0] if ordered_sups else None
+            suppliers_to_sync = ordered_sups
+        elif "supplier" in request.data:
             sup_val = request.data.get("supplier")
             if sup_val in (None, ""):
                 order.supplier = None
+                suppliers_to_sync = []
             else:
                 sup = Supplier.objects.filter(id=sup_val, organization=order.organization).first()
                 if not sup:
                     return Response({"detail": "Invalid supplier for this organization."}, status=400)
                 order.supplier = sup
+                suppliers_to_sync = [sup]
 
         rate_val = request.data.get("rate")
         if rate_val not in (None, ""):
@@ -652,6 +679,8 @@ class OrderViewSet(ModuleViewSet):
             "updated_at",
         ])
         order.recalc_totals()
+        if suppliers_to_sync is not None:
+            order.suppliers.set(suppliers_to_sync)
 
         from apps.core.models import ActivityLog
         from apps.notifications.models import Notification
@@ -815,6 +844,10 @@ class OrderViewSet(ModuleViewSet):
                 caption=img.caption,
             )
         new_order.recalc_totals()
+        copied_suppliers = list(source.suppliers.all())
+        if not copied_suppliers and source.supplier:
+            copied_suppliers = [source.supplier]
+        new_order.suppliers.set(copied_suppliers)
 
         from apps.core.models import ActivityLog
         try:
