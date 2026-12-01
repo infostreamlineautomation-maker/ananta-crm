@@ -105,7 +105,7 @@ export default function NotificationsPage() {
   const [feedLoading, setFeedLoading] = useState(false);
   const [contextTags, setContextTags] = useState<ContextTagOption>({ orders: [], quotations: [] });
   const serverTimeRef = useRef<string | null>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const timelineScrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Composer state
@@ -208,7 +208,11 @@ export default function NotificationsPage() {
             prev.map((t) => (t.key === thread.key ? { ...t, unread_count: 0 } : t))
           );
           window.dispatchEvent(new Event("ananta:notifications-updated"));
-          setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: "auto" }), 50);
+          setTimeout(() => {
+            if (timelineScrollRef.current) {
+              timelineScrollRef.current.scrollTop = timelineScrollRef.current.scrollHeight;
+            }
+          }, 50);
         } else if (res.timeline && res.timeline.length > 0) {
           setTimeline((prev) => {
             const seen = new Set(prev.map((x) => x.uid));
@@ -219,7 +223,11 @@ export default function NotificationsPage() {
             merged.sort((a, b) => a.created_at.localeCompare(b.created_at));
             return merged;
           });
-          setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: "smooth" }), 50);
+          setTimeout(() => {
+            if (timelineScrollRef.current) {
+              timelineScrollRef.current.scrollTop = timelineScrollRef.current.scrollHeight;
+            }
+          }, 50);
         }
       } catch {
         // Ignore background poll failures
@@ -342,7 +350,11 @@ export default function NotificationsPage() {
       setAttachmentFile(null);
       setSelectedOrderTag("");
       setSelectedQuoteTag("");
-      setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: "smooth" }), 50);
+      setTimeout(() => {
+        if (timelineScrollRef.current) {
+          timelineScrollRef.current.scrollTop = timelineScrollRef.current.scrollHeight;
+        }
+      }, 50);
       loadThreads(true);
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Could not send message.");
@@ -524,11 +536,11 @@ export default function NotificationsPage() {
       {/* MODE 1: WHATSAPP-STYLE SPLIT-PANE INBOX */}
       {viewMode === "inbox" ? (
         <Card className="overflow-hidden border border-border shadow-xs">
-          <div className="grid grid-cols-1 md:grid-cols-12 h-[calc(100vh-195px)] min-h-[540px]">
+          <div className="grid grid-cols-1 md:grid-cols-12 h-[calc(100vh-185px)] min-h-[500px] overflow-hidden">
             {/* Left Sidebar: Threads */}
             <div
               className={clsx(
-                "md:col-span-4 lg:col-span-4 border-r border-border flex flex-col bg-surface",
+                "md:col-span-4 lg:col-span-4 border-r border-border flex flex-col bg-surface h-full min-h-0 overflow-hidden",
                 mobileShowChat ? "hidden md:flex" : "flex"
               )}
             >
@@ -631,7 +643,7 @@ export default function NotificationsPage() {
             {/* Right Pane: Conversation Timeline + Composer */}
             <div
               className={clsx(
-                "md:col-span-8 lg:col-span-8 flex flex-col bg-[#faf7f5] min-h-0",
+                "md:col-span-8 lg:col-span-8 flex flex-col bg-[#faf7f5] h-full min-h-0 overflow-hidden",
                 mobileShowChat ? "flex" : "hidden md:flex"
               )}
             >
@@ -708,7 +720,7 @@ export default function NotificationsPage() {
                   </div>
 
                   {/* Scrollable Timeline */}
-                  <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
+                  <div ref={timelineScrollRef} className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-4">
                     {feedLoading ? (
                       <p className="py-12 text-center text-xs text-ink-faint">Loading timeline...</p>
                     ) : timeline.length === 0 ? (
@@ -916,7 +928,6 @@ export default function NotificationsPage() {
                         </div>
                       ))
                     )}
-                    <div ref={bottomRef} />
                   </div>
 
                   {/* Composer */}

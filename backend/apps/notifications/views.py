@@ -1,5 +1,5 @@
 from django.db import models as db_models
-from django.db.models import Count, Max, Prefetch, Q
+from django.db.models import Count, Max, OuterRef, Prefetch, Q, Subquery
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework.decorators import action
@@ -274,36 +274,37 @@ class NotificationViewSet(ModuleViewSet):
             "pending_approvals": 0,
         })
 
-        # 2. Client threads (O(1) grouped queries instead of per-client N+1)
+        # 2. Client threads (O(1) bounded queries — never scans full message/notification tables)
+        latest_msg_sub = (
+            InboxMessage.objects.filter(
+                organization=org, channel=InboxMessage.CHANNEL_CLIENT, client_id=OuterRef("pk")
+            )
+            .order_by("-created_at", "-id")
+            .values("id")[:1]
+        )
+        latest_notif_sub = (
+            Notification.objects.filter(organization=org, client_id=OuterRef("pk"))
+            .order_by("-created_at", "-id")
+            .values("id")[:1]
+        )
         clients = list(
-            Client.objects.filter(organization=org, is_deleted=False).select_related("company").order_by("client_name")
+            Client.objects.filter(organization=org, is_deleted=False)
+            .select_related("company")
+            .annotate(last_msg_id=Subquery(latest_msg_sub), last_notif_id=Subquery(latest_notif_sub))
+            .order_by("client_name")
         )
-        msg_latest_rows = (
-            InboxMessage.objects.filter(organization=org, channel=InboxMessage.CHANNEL_CLIENT, client_id__isnull=False)
-            .values("client_id")
-            .annotate(latest=Max("created_at"))
-        )
-        msg_latest_map = {r["client_id"]: r["latest"] for r in msg_latest_rows}
 
-        # Fetch actual latest message preview for clients that have chat messages
-        latest_msgs = {}
-        if msg_latest_map:
-            for m in (
-                InboxMessage.objects.filter(
-                    organization=org, channel=InboxMessage.CHANNEL_CLIENT, client_id__in=msg_latest_map.keys()
-                )
-                .select_related("sender")
-                .order_by("client_id", "-created_at")
-            ):
-                if m.client_id not in latest_msgs:
-                    latest_msgs[m.client_id] = m
+        msg_ids = [c.last_msg_id for c in clients if c.last_msg_id]
+        latest_msgs = {
+            m.client_id: m
+            for m in InboxMessage.objects.filter(id__in=msg_ids).select_related("sender")
+        } if msg_ids else {}
 
-        notif_latest_rows = (
-            Notification.objects.filter(organization=org, client_id__isnull=False)
-            .values("client_id")
-            .annotate(latest=Max("created_at"))
-        )
-        notif_latest_map = {r["client_id"]: r["latest"] for r in notif_latest_rows}
+        notif_ids = [c.last_notif_id for c in clients if c.last_notif_id]
+        latest_notifs = {
+            n.client_id: n
+            for n in Notification.objects.filter(id__in=notif_ids)
+        } if notif_ids else {}
 
         pending_counts = {
             r["client_id"]: r["cnt"]
@@ -312,28 +313,25 @@ class NotificationViewSet(ModuleViewSet):
             .annotate(cnt=Count("id"))
         }
 
-        latest_notifs = {}
-        if notif_latest_map:
-            for n in (
-                Notification.objects.filter(organization=org, client_id__in=notif_latest_map.keys())
-                .order_by("client_id", "-created_at")
-            ):
-                if n.client_id not in latest_notifs:
-                    latest_notifs[n.client_id] = n
-
-        # Unread incoming client message counts using cursors
+        # Grouped incoming unread count per client using cursors (bounded to clients with recent messages)
         unread_msg_counts = {}
-        for cid, m_dt in msg_latest_map.items():
+        candidate_cids = []
+        for cid, m_obj in latest_msgs.items():
             cur = cursors.get((InboxMessage.CHANNEL_CLIENT, cid))
-            if cur is None or m_dt > cur:
-                q = InboxMessage.objects.filter(
-                    organization=org, channel=InboxMessage.CHANNEL_CLIENT, client_id=cid
-                ).exclude(sender=user)
-                if cur:
-                    q = q.filter(created_at__gt=cur)
-                cnt = q.count()
-                if cnt > 0:
-                    unread_msg_counts[cid] = cnt
+            if cur is None or m_obj.created_at > cur:
+                candidate_cids.append(cid)
+        if candidate_cids:
+            # Fetch timestamps + client_id of incoming messages only for clients with activity newer than cursor
+            min_cur = min((cursors.get((InboxMessage.CHANNEL_CLIENT, c)) for c in candidate_cids if cursors.get((InboxMessage.CHANNEL_CLIENT, c)) is not None), default=None)
+            msg_q = InboxMessage.objects.filter(
+                organization=org, channel=InboxMessage.CHANNEL_CLIENT, client_id__in=candidate_cids
+            ).exclude(sender=user)
+            if min_cur and all(cursors.get((InboxMessage.CHANNEL_CLIENT, c)) is not None for c in candidate_cids):
+                msg_q = msg_q.filter(created_at__gt=min_cur)
+            for row in msg_q.values("client_id", "created_at"):
+                cur = cursors.get((InboxMessage.CHANNEL_CLIENT, row["client_id"]))
+                if cur is None or row["created_at"] > cur:
+                    unread_msg_counts[row["client_id"]] = unread_msg_counts.get(row["client_id"], 0) + 1
 
         client_threads = []
         for cl in clients:
