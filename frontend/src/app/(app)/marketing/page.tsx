@@ -1,0 +1,2230 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import clsx from "clsx";
+import {
+  AlertTriangle,
+  Ban,
+  CheckCircle2,
+  Download,
+  Eye,
+  FileCode2,
+  FileSpreadsheet,
+  History,
+  Loader2,
+  Mail,
+  Monitor,
+  Paperclip,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Send,
+  Settings,
+  Smartphone,
+  Star,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from "lucide-react";
+import { apiFetch, ApiError, getApiBaseUrl, Paginated } from "@/lib/api";
+import { useAuth } from "@/lib/auth-context";
+import { useOrganization } from "@/lib/organization-context";
+import { MODULES } from "@/lib/modules";
+import {
+  CampaignRecipientItem,
+  MarketingCampaign,
+  MarketingLeadItem,
+  MarketingSuppressionItem,
+  MarketingTemplate,
+  MarketingWorkspace,
+} from "@/lib/types";
+import { Card } from "@/components/ui/Card";
+import { Button } from "@/components/ui/Button";
+import { useToast } from "@/components/ui/Toast";
+import { LeadsBookTab } from "@/components/marketing/LeadsBookTab";
+
+type TabKey = "send" | "leads" | "templates" | "campaigns" | "suppressions";
+
+const CAMPAIGN_BADGES: Record<string, string> = {
+  draft: "bg-slate-100 text-slate-700 border-slate-200",
+  sending: "bg-blue-50 text-blue-700 border-blue-200",
+  paused: "bg-amber-50 text-amber-800 border-amber-200",
+  completed: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  failed: "bg-rose-50 text-rose-700 border-rose-200",
+  cancelled: "bg-slate-100 text-slate-500 border-slate-200",
+};
+
+export default function MarketingPage() {
+  const toast = useToast();
+  const { user, can, isClientUser } = useAuth();
+  const { activeOrganization } = useOrganization();
+
+  const [tab, setTab] = useState<TabKey>("send");
+  const [workspace, setWorkspace] = useState<MarketingWorkspace | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Campaign list & suppressions
+  const [campaigns, setCampaigns] = useState<MarketingCampaign[]>([]);
+  const [suppressions, setSuppressions] = useState<MarketingSuppressionItem[]>([]);
+
+  // Composer state
+  const [selectedTemplateId, setSelectedTemplateId] = useState<number | null>(null);
+  const [campaignName, setCampaignName] = useState("");
+  const [subject, setSubject] = useState("");
+  const [replyTo, setReplyTo] = useState("");
+  const [ccEmails, setCcEmails] = useState("");
+  const [bccEmails, setBccEmails] = useState("");
+  const [disableCc, setDisableCc] = useState(true);
+  const [delaySeconds, setDelaySeconds] = useState("2.0");
+  const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
+
+  // Recipients builder
+  const [selectedClientIds, setSelectedClientIds] = useState<number[]>([]);
+  const [selectedGroupIds, setSelectedGroupIds] = useState<number[]>([]);
+  const [clientSearch, setClientSearch] = useState("");
+  const [manualEmails, setManualEmails] = useState("");
+  const [csvFile, setCsvFile] = useState<File | null>(null);
+  const [csvPreview, setCsvPreview] = useState<{
+    valid_count: number;
+    suppressed_skipped: number;
+    invalid_count: number;
+    recipients: { email: string }[];
+  } | null>(null);
+
+  // Excel Leads Book target inside Send Campaign
+  const [leadTargetMode, setLeadTargetMode] = useState<"none" | "selected" | "all" | "filtered">("none");
+  const [selectedBookLeads, setSelectedBookLeads] = useState<MarketingLeadItem[]>([]);
+  const [leadFilterConfig, setLeadFilterConfig] = useState<{
+    listName: string;
+    sendStatus: string;
+    search: string;
+    estimatedCount: number;
+  }>({ listName: "", sendStatus: "", search: "", estimatedCount: 0 });
+
+  // Quick actions & Preview
+  const [previewDevice, setPreviewDevice] = useState<"desktop" | "mobile">("desktop");
+  const [smtpChecking, setSmtpChecking] = useState(false);
+  const [smtpResult, setSmtpResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testModalOpen, setTestModalOpen] = useState(false);
+  const [testTargetEmail, setTestTargetEmail] = useState("");
+  const [sendingTest, setSendingTest] = useState(false);
+  const [launching, setLaunching] = useState(false);
+
+  // Template upload / edit modal
+  const [tplModalOpen, setTplModalOpen] = useState(false);
+  const [editingTpl, setEditingTpl] = useState<MarketingTemplate | null>(null);
+  const [tplName, setTplName] = useState("");
+  const [tplSubject, setTplSubject] = useState("");
+  const [tplIsDefault, setTplIsDefault] = useState(true);
+  const [tplFile, setTplFile] = useState<File | null>(null);
+  const [savingTpl, setSavingTpl] = useState(false);
+  const [previewModalTpl, setPreviewModalTpl] = useState<MarketingTemplate | null>(null);
+
+  // Recipient logs modal
+  const [logCampaign, setLogCampaign] = useState<MarketingCampaign | null>(null);
+  const [logRecipients, setLogRecipients] = useState<CampaignRecipientItem[]>([]);
+  const [logLoading, setLogLoading] = useState(false);
+
+  // Selected contacts inspector modal (Eye button) + manual exclusions
+  const [recipientsModalOpen, setRecipientsModalOpen] = useState(false);
+  const [recipientsModalSearch, setRecipientsModalSearch] = useState("");
+  const [scopeLeadsPreview, setScopeLeadsPreview] = useState<MarketingLeadItem[]>([]);
+  const [scopeLeadsLoading, setScopeLeadsLoading] = useState(false);
+  const [excludedEmails, setExcludedEmails] = useState<string[]>([]);
+  const [showExcludedInModal, setShowExcludedInModal] = useState(false);
+
+  // Suppression quick add
+  const [newSuppressEmail, setNewSuppressEmail] = useState("");
+  const [newSuppressReason, setNewSuppressReason] = useState<"manual" | "unsubscribed" | "bounced">("manual");
+  const [newSuppressNotes, setNewSuppressNotes] = useState("");
+
+  const attachInputRef = useRef<HTMLInputElement>(null);
+  const csvInputRef = useRef<HTMLInputElement>(null);
+
+  const canView = !isClientUser && (Boolean(user?.is_superuser) || can(MODULES.MARKETING, "view"));
+  const canAdd = Boolean(user?.is_superuser) || can(MODULES.MARKETING, "add");
+  const canEdit = Boolean(user?.is_superuser) || can(MODULES.MARKETING, "edit");
+  const canDelete = Boolean(user?.is_superuser) || can(MODULES.MARKETING, "delete");
+  const canSubmit = Boolean(user?.is_superuser) || can(MODULES.MARKETING, "submit");
+
+  const loadWorkspace = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const ws = await apiFetch<MarketingWorkspace>("/api/marketing/workspace/");
+      setWorkspace(ws);
+      setReplyTo((prev) => prev || ws.smtp.reply_to || ws.smtp.from_email || "");
+      setTestTargetEmail((prev) => prev || ws.smtp.smtp_user || user?.email || "");
+
+      if (ws.templates.length > 0) {
+        const def = ws.templates.find((t) => t.is_default) || ws.templates[0];
+        setSelectedTemplateId((prev) =>
+          prev && ws.templates.some((t) => t.id === prev) ? prev : def.id
+        );
+        setSubject((prev) => prev || def.default_subject || `${ws.organization.name} Updates`);
+      } else {
+        setSelectedTemplateId(null);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof ApiError ? err.message : "Could not load Marketing workspace.");
+    } finally {
+      setLoading(false);
+    }
+  }, [user?.email]);
+
+  const loadCampaigns = useCallback(async () => {
+    try {
+      const res = await apiFetch<Paginated<MarketingCampaign>>("/api/marketing/campaigns/?page_size=50");
+      setCampaigns(res.results || []);
+    } catch {}
+  }, []);
+
+  const loadSuppressions = useCallback(async () => {
+    try {
+      const res = await apiFetch<Paginated<MarketingSuppressionItem>>(
+        "/api/marketing/suppressions/?page_size=100"
+      );
+      setSuppressions(res.results || []);
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (!canView) {
+      setLoading(false);
+      return;
+    }
+    setSubject("");
+    setSmtpResult(null);
+    loadWorkspace();
+    loadCampaigns();
+    loadSuppressions();
+  }, [canView, activeOrganization?.id, loadWorkspace, loadCampaigns, loadSuppressions]);
+
+  // Strict zero-lag polling: ONLY runs on `/marketing` while a campaign is actively "sending" AND tab is visible
+  const hasSendingCampaign = useMemo(
+    () => campaigns.some((c) => c.status === "sending"),
+    [campaigns]
+  );
+
+  useEffect(() => {
+    if (!hasSendingCampaign || !canView) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        loadCampaigns();
+      }
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [hasSendingCampaign, canView, loadCampaigns]);
+
+  const activeTemplate = useMemo(
+    () => workspace?.templates.find((t) => t.id === selectedTemplateId) || workspace?.templates[0] || null,
+    [workspace, selectedTemplateId]
+  );
+
+  const filteredClients = useMemo(() => {
+    const list = workspace?.clients || [];
+    const q = clientSearch.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (c) =>
+        c.client_name.toLowerCase().includes(q) ||
+        c.email.toLowerCase().includes(q) ||
+        c.company_name.toLowerCase().includes(q)
+    );
+  }, [workspace?.clients, clientSearch]);
+
+  const manualEmailsCount = useMemo(() => {
+    return manualEmails
+      .split(/[\r\n,;]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.includes("@") && s.includes(".")).length;
+  }, [manualEmails]);
+
+  const excludedLeadCount = useMemo(() => {
+    if (leadTargetMode !== "all" && leadTargetMode !== "filtered") return 0;
+    if (scopeLeadsPreview.length > 0) {
+      const set = new Set(excludedEmails);
+      return scopeLeadsPreview.filter((l) => set.has(l.email.toLowerCase())).length;
+    }
+    return excludedEmails.length;
+  }, [leadTargetMode, scopeLeadsPreview, excludedEmails]);
+
+  const effectiveAllLeadsCount = Math.max(
+    0,
+    (workspace?.leads_count || 0) - (leadTargetMode === "all" ? excludedLeadCount : 0)
+  );
+  const effectiveFilteredLeadsCount = Math.max(
+    0,
+    leadFilterConfig.estimatedCount - (leadTargetMode === "filtered" ? excludedLeadCount : 0)
+  );
+
+  const estimatedRecipientsCount = useMemo(() => {
+    const idSet = new Set(selectedClientIds);
+    for (const gid of selectedGroupIds) {
+      const g = workspace?.client_groups.find((x) => x.id === gid);
+      if (g) g.client_ids.forEach((cid) => idSet.add(cid));
+    }
+    let leadsBookCount = 0;
+    if (leadTargetMode === "selected") {
+      leadsBookCount = selectedBookLeads.length;
+    } else if (leadTargetMode === "all") {
+      leadsBookCount = workspace?.leads_count || 0;
+    } else if (leadTargetMode === "filtered") {
+      leadsBookCount = leadFilterConfig.estimatedCount;
+    }
+    const rawTotal = idSet.size + leadsBookCount + (csvPreview?.valid_count || 0) + manualEmailsCount;
+    return Math.max(0, rawTotal - excludedEmails.length);
+  }, [
+    selectedClientIds,
+    selectedGroupIds,
+    workspace?.client_groups,
+    workspace?.leads_count,
+    leadTargetMode,
+    selectedBookLeads.length,
+    leadFilterConfig.estimatedCount,
+    csvPreview,
+    manualEmailsCount,
+    excludedEmails.length,
+  ]);
+
+  const openRecipientsPreview = useCallback(async () => {
+    setRecipientsModalSearch("");
+    setShowExcludedInModal(false);
+    setRecipientsModalOpen(true);
+    if (leadTargetMode === "all" || leadTargetMode === "filtered") {
+      setScopeLeadsLoading(true);
+      try {
+        const params = new URLSearchParams();
+        params.set("page_size", "500");
+        if (leadTargetMode === "filtered") {
+          if (leadFilterConfig.listName) params.set("list_name", leadFilterConfig.listName);
+          if (leadFilterConfig.sendStatus) params.set("send_status", leadFilterConfig.sendStatus);
+          if (leadFilterConfig.search) params.set("search", leadFilterConfig.search);
+        }
+        const res = await apiFetch<Paginated<MarketingLeadItem>>(
+          `/api/marketing/leads/?${params.toString()}`
+        );
+        setScopeLeadsPreview(res.results || []);
+      } catch {
+        setScopeLeadsPreview([]);
+      } finally {
+        setScopeLeadsLoading(false);
+      }
+    } else {
+      setScopeLeadsPreview([]);
+    }
+  }, [leadTargetMode, leadFilterConfig]);
+
+  const resolvedPreviewContacts = useMemo(() => {
+    const items: {
+      key: string;
+      email: string;
+      name: string;
+      company: string;
+      phone: string;
+      listName: string;
+      source: "Excel Lead" | "CRM Client" | "CSV File" | "Manual";
+      leadId?: number;
+      clientId?: number;
+    }[] = [];
+    const seen = new Set<string>();
+
+    const excelList =
+      leadTargetMode === "selected"
+        ? selectedBookLeads
+        : leadTargetMode === "all" || leadTargetMode === "filtered"
+        ? scopeLeadsPreview
+        : [];
+    for (const l of excelList) {
+      const em = l.email.toLowerCase();
+      if (seen.has(em)) continue;
+      seen.add(em);
+      items.push({
+        key: `lead-${l.id}`,
+        email: l.email,
+        name: l.name,
+        company: l.company_name,
+        phone: l.phone,
+        listName: l.list_name || "Leads Book",
+        source: "Excel Lead",
+        leadId: l.id,
+      });
+    }
+
+    const clientIdSet = new Set(selectedClientIds);
+    for (const gid of selectedGroupIds) {
+      const g = workspace?.client_groups.find((x) => x.id === gid);
+      if (g) g.client_ids.forEach((cid) => clientIdSet.add(cid));
+    }
+    for (const c of workspace?.clients || []) {
+      if (!clientIdSet.has(c.id)) continue;
+      const em = c.email.toLowerCase();
+      if (seen.has(em)) continue;
+      seen.add(em);
+      items.push({
+        key: `client-${c.id}`,
+        email: c.email,
+        name: c.client_name,
+        company: c.company_name,
+        phone: "",
+        listName: "CRM Clients",
+        source: "CRM Client",
+        clientId: c.id,
+      });
+    }
+
+    for (const r of csvPreview?.recipients || []) {
+      const em = r.email.toLowerCase();
+      if (seen.has(em)) continue;
+      seen.add(em);
+      items.push({
+        key: `csv-${em}`,
+        email: r.email,
+        name: "",
+        company: "",
+        phone: "",
+        listName: csvFile?.name || "CSV Upload",
+        source: "CSV File",
+      });
+    }
+
+    for (const tok of manualEmails.split(/[\r\n,;]+/).map((s) => s.trim())) {
+      if (!tok.includes("@") || !tok.includes(".")) continue;
+      const em = tok.toLowerCase();
+      if (seen.has(em)) continue;
+      seen.add(em);
+      items.push({
+        key: `manual-${em}`,
+        email: tok,
+        name: "",
+        company: "",
+        phone: "",
+        listName: "Manual Entry",
+        source: "Manual",
+      });
+    }
+
+    const q = recipientsModalSearch.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (x) =>
+        x.email.toLowerCase().includes(q) ||
+        x.name.toLowerCase().includes(q) ||
+        x.company.toLowerCase().includes(q) ||
+        x.listName.toLowerCase().includes(q)
+    );
+  }, [
+    leadTargetMode,
+    selectedBookLeads,
+    scopeLeadsPreview,
+    selectedClientIds,
+    selectedGroupIds,
+    workspace?.client_groups,
+    workspace?.clients,
+    csvPreview,
+    csvFile?.name,
+    manualEmails,
+    recipientsModalSearch,
+  ]);
+
+  function openUploadModal(existing?: MarketingTemplate) {
+    if (existing) {
+      setEditingTpl(existing);
+      setTplName(existing.name);
+      setTplSubject(existing.default_subject);
+      setTplIsDefault(existing.is_default);
+      setTplFile(null);
+    } else {
+      setEditingTpl(null);
+      setTplName("");
+      setTplSubject("");
+      setTplIsDefault(!workspace?.has_templates);
+      setTplFile(null);
+    }
+    setTplModalOpen(true);
+  }
+
+  async function handleSaveTemplate(e: React.FormEvent) {
+    e.preventDefault();
+    if (!tplName.trim()) {
+      toast.error("Please enter a template name.");
+      return;
+    }
+    if (!editingTpl && !tplFile) {
+      toast.error("Please choose an .html template file.");
+      return;
+    }
+
+    setSavingTpl(true);
+    try {
+      const fd = new FormData();
+      fd.append("name", tplName.trim());
+      fd.append("default_subject", tplSubject.trim());
+      fd.append("is_default", String(tplIsDefault));
+      if (tplFile) fd.append("html_file", tplFile);
+
+      if (editingTpl) {
+        await apiFetch(`/api/marketing/templates/${editingTpl.id}/`, {
+          method: "PATCH",
+          body: fd,
+        });
+        toast.success("Template updated.");
+      } else {
+        await apiFetch("/api/marketing/templates/", {
+          method: "POST",
+          body: fd,
+        });
+        toast.success("HTML template uploaded to email_templates.");
+      }
+      setTplModalOpen(false);
+      await loadWorkspace();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not save HTML template.");
+    } finally {
+      setSavingTpl(false);
+    }
+  }
+
+  async function handleSetDefault(tpl: MarketingTemplate) {
+    try {
+      await apiFetch(`/api/marketing/templates/${tpl.id}/set-default/`, { method: "POST" });
+      toast.success(`"${tpl.name}" set as default template.`);
+      await loadWorkspace();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not set default template.");
+    }
+  }
+
+  async function handleDeleteTemplate(tpl: MarketingTemplate) {
+    if (!window.confirm(`Delete template "${tpl.name}"? Existing campaign logs stay intact.`)) return;
+    try {
+      await apiFetch(`/api/marketing/templates/${tpl.id}/`, { method: "DELETE" });
+      toast.success("Template deleted.");
+      await loadWorkspace();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not delete template.");
+    }
+  }
+
+  async function handleVerifySmtp() {
+    setSmtpChecking(true);
+    setSmtpResult(null);
+    try {
+      const res = await apiFetch<{ ok: boolean; message: string; from_display?: string }>(
+        "/api/marketing/campaigns/verify-smtp/",
+        { method: "POST" }
+      );
+      setSmtpResult({ ok: true, text: `${res.message} (${res.from_display || ""})` });
+      toast.success("SMTP connection verified!");
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : "SMTP verification failed.";
+      setSmtpResult({ ok: false, text: msg });
+      toast.error(msg);
+    } finally {
+      setSmtpChecking(false);
+    }
+  }
+
+  async function handleSendTestEmail(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeTemplate) return;
+    setSendingTest(true);
+    try {
+      const fd = new FormData();
+      fd.append("template", String(activeTemplate.id));
+      fd.append("recipient_email", testTargetEmail.trim());
+      fd.append("subject", subject.trim() || activeTemplate.default_subject || "Test Campaign Email");
+      if (attachmentFile) fd.append("attachment", attachmentFile);
+
+      const res = await apiFetch<{ detail: string }>("/api/marketing/campaigns/send-test/", {
+        method: "POST",
+        body: fd,
+      });
+      toast.success(res.detail || "Test email sent.");
+      setTestModalOpen(false);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not send test email.");
+    } finally {
+      setSendingTest(false);
+    }
+  }
+
+  async function handleCsvChange(file: File | null) {
+    setCsvFile(file);
+    setCsvPreview(null);
+    if (!file) return;
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await apiFetch<{
+        valid_count: number;
+        suppressed_skipped: number;
+        invalid_count: number;
+        recipients: { email: string }[];
+      }>("/api/marketing/campaigns/parse-csv/", { method: "POST", body: fd });
+      setCsvPreview(res);
+      toast.success(`Parsed ${res.valid_count} valid email(s) from ${file.name}.`);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not parse leads file.");
+      setCsvFile(null);
+    }
+  }
+
+  async function handleCreateCampaign(launchNow: boolean) {
+    if (!activeTemplate) {
+      toast.error("Please add a template first.");
+      return;
+    }
+    if (estimatedRecipientsCount === 0) {
+      toast.error("Select CRM clients, upload a CSV/TXT file, or enter recipient emails.");
+      return;
+    }
+    if (
+      launchNow &&
+      estimatedRecipientsCount > 10 &&
+      !window.confirm(
+        `Launch email campaign to ${estimatedRecipientsCount} recipient(s) using "${activeTemplate.name}"?`
+      )
+    ) {
+      return;
+    }
+
+    setLaunching(true);
+    try {
+      const fd = new FormData();
+      fd.append("template", String(activeTemplate.id));
+      fd.append("name", campaignName.trim() || `${activeTemplate.name} (${new Date().toLocaleDateString("en-IN")})`);
+      fd.append("subject", subject.trim() || activeTemplate.default_subject || `${workspace?.organization.name} Updates`);
+      if (replyTo.trim()) fd.append("reply_to", replyTo.trim());
+      if (ccEmails.trim()) fd.append("cc_emails", ccEmails.trim());
+      if (bccEmails.trim()) fd.append("bcc_emails", bccEmails.trim());
+      fd.append("disable_cc", String(disableCc));
+      fd.append("delay_seconds", delaySeconds || "2.0");
+      fd.append("launch_now", String(launchNow));
+      if (leadTargetMode === "selected" && selectedBookLeads.length > 0) {
+        fd.append("lead_ids", JSON.stringify(selectedBookLeads.map((l) => l.id)));
+      } else if (leadTargetMode === "all") {
+        fd.append("lead_scope", "all");
+      } else if (leadTargetMode === "filtered") {
+        fd.append("lead_scope", "filtered");
+        if (leadFilterConfig.listName) fd.append("lead_list_name", leadFilterConfig.listName);
+        if (leadFilterConfig.sendStatus) fd.append("lead_send_status", leadFilterConfig.sendStatus);
+        if (leadFilterConfig.search) fd.append("lead_search", leadFilterConfig.search);
+      }
+      if (selectedClientIds.length > 0) fd.append("client_ids", JSON.stringify(selectedClientIds));
+      if (selectedGroupIds.length > 0) fd.append("group_ids", JSON.stringify(selectedGroupIds));
+      if (excludedEmails.length > 0) fd.append("excluded_emails", JSON.stringify(excludedEmails));
+      if (manualEmails.trim()) fd.append("manual_emails", manualEmails);
+      if (csvFile) fd.append("leads_file", csvFile);
+      if (attachmentFile) fd.append("attachment", attachmentFile);
+
+      await apiFetch<MarketingCampaign>("/api/marketing/campaigns/", {
+        method: "POST",
+        body: fd,
+      });
+
+      toast.success(
+        launchNow
+          ? "Campaign queued and sending safely in the background!"
+          : "Campaign saved as draft."
+      );
+      setCampaignName("");
+      setManualEmails("");
+      setSelectedClientIds([]);
+      setSelectedGroupIds([]);
+      setLeadTargetMode("none");
+      setSelectedBookLeads([]);
+      setExcludedEmails([]);
+      setCsvFile(null);
+      setCsvPreview(null);
+      setAttachmentFile(null);
+      await loadCampaigns();
+      setTab("campaigns");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not create campaign.");
+    } finally {
+      setLaunching(false);
+    }
+  }
+
+  async function campaignAction(camp: MarketingCampaign, actionName: "launch" | "pause" | "cancel" | "retry-failed") {
+    try {
+      await apiFetch(`/api/marketing/campaigns/${camp.id}/${actionName}/`, { method: "POST" });
+      toast.success(`Campaign ${actionName.replace("-", " ")} requested.`);
+      await loadCampaigns();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Action failed.");
+    }
+  }
+
+  async function openRecipientLogs(camp: MarketingCampaign) {
+    setLogCampaign(camp);
+    setLogLoading(true);
+    try {
+      const res = await apiFetch<Paginated<CampaignRecipientItem>>(
+        `/api/marketing/campaigns/${camp.id}/recipients/?page_size=200`
+      );
+      setLogRecipients(res.results || []);
+    } catch {
+      setLogRecipients([]);
+    } finally {
+      setLogLoading(false);
+    }
+  }
+
+  async function handleAddSuppression(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newSuppressEmail.trim()) return;
+    try {
+      await apiFetch("/api/marketing/suppressions/", {
+        method: "POST",
+        body: JSON.stringify({
+          email: newSuppressEmail.trim(),
+          reason: newSuppressReason,
+          notes: newSuppressNotes.trim(),
+        }),
+      });
+      toast.success("Added to suppression list.");
+      setNewSuppressEmail("");
+      setNewSuppressNotes("");
+      await loadSuppressions();
+      await loadWorkspace();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not add email.");
+    }
+  }
+
+  async function handleDeleteSuppression(item: MarketingSuppressionItem) {
+    try {
+      await apiFetch(`/api/marketing/suppressions/${item.id}/`, { method: "DELETE" });
+      toast.success("Removed from suppression list.");
+      await loadSuppressions();
+      await loadWorkspace();
+    } catch {}
+  }
+
+  if (loading) {
+    return (
+      <Card className="p-16 text-center text-sm text-ink-muted">
+        <Loader2 className="mx-auto mb-2 h-6 w-6 animate-spin text-primary-500" />
+        Loading Marketing workspace...
+      </Card>
+    );
+  }
+
+  if (!canView || isClientUser) {
+    return (
+      <Card className="p-12 text-center">
+        <p className="text-sm font-bold text-ink">Access Restricted</p>
+        <p className="mt-1 text-xs text-ink-muted">
+          You need Marketing view permission to access email campaigns.
+        </p>
+      </Card>
+    );
+  }
+
+  if (errorMsg || !workspace) {
+    return (
+      <Card className="p-10 text-center">
+        <p className="text-sm font-bold text-rose-600">{errorMsg || "Unable to load Marketing module."}</p>
+        <Button type="button" variant="secondary" size="sm" className="mt-4" onClick={loadWorkspace}>
+          Retry
+        </Button>
+      </Card>
+    );
+  }
+
+  const orgName = workspace.organization.name;
+  const hasTemplates = workspace.has_templates;
+
+  return (
+    <div className="flex flex-col gap-5">
+      {/* Top Organization Context & SMTP Status Bar */}
+      <Card className="p-4 flex flex-wrap items-center justify-between gap-4 border border-border">
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-50 text-primary-600 border border-primary-100">
+            <Mail className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="text-base font-extrabold text-ink">{orgName} — Email Marketing</h1>
+              {hasTemplates ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                  <CheckCircle2 className="h-3 w-3" /> {workspace.templates.length} Template(s) Active
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-300 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
+                  <AlertTriangle className="h-3 w-3" /> No Template Configured
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 text-xs text-ink-muted truncate">
+              {workspace.smtp.configured ? (
+                <>
+                  SMTP: <span className="font-semibold text-ink">{workspace.smtp.smtp_host}:{workspace.smtp.smtp_port}</span>
+                  {" · "}Sender:{" "}
+                  <span className="font-semibold text-ink">
+                    {workspace.smtp.from_name} &lt;{workspace.smtp.from_email}&gt;
+                  </span>
+                </>
+              ) : (
+                <span className="text-amber-700 font-semibold">
+                  SMTP credentials not configured for {orgName}.{" "}
+                  <Link href="/settings?tab=email" className="underline text-primary-600">
+                    Configure in Settings
+                  </Link>
+                </span>
+              )}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {canSubmit && workspace.smtp.configured && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={smtpChecking}
+              onClick={handleVerifySmtp}
+            >
+              Verify SMTP
+            </Button>
+          )}
+          {hasTemplates && canSubmit && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setTestModalOpen(true)}
+            >
+              <Send className="h-3.5 w-3.5" /> Send Test Email
+            </Button>
+          )}
+          {canAdd && (
+            <Button type="button" variant="primary" size="sm" onClick={() => openUploadModal()}>
+              <Upload className="h-3.5 w-3.5" /> Add HTML Template
+            </Button>
+          )}
+        </div>
+      </Card>
+
+      {smtpResult && (
+        <div
+          className={clsx(
+            "rounded-xl border px-4 py-2.5 text-xs font-semibold flex items-center justify-between gap-2",
+            smtpResult.ok
+              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+              : "bg-rose-50 border-rose-200 text-rose-800"
+          )}
+        >
+          <span>{smtpResult.text}</span>
+          <button type="button" onClick={() => setSmtpResult(null)} className="opacity-70 hover:opacity-100">
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Navigation Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex rounded-xl border border-border bg-white p-1 shadow-2xs flex-wrap">
+          {(
+            [
+              { id: "send", label: "Send Campaign", icon: Send },
+              {
+                id: "leads",
+                label: `Leads Book (${workspace.leads_count ?? 0})`,
+                icon: FileSpreadsheet,
+              },
+              { id: "templates", label: `Templates (${workspace.templates.length})`, icon: FileCode2 },
+              { id: "campaigns", label: `Campaigns & Logs (${campaigns.length})`, icon: History },
+              { id: "suppressions", label: `Opt-Out List (${suppressions.length})`, icon: Ban },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={clsx(
+                  "inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-bold transition-colors cursor-pointer",
+                  tab === item.id ? "bg-primary-500 text-white shadow-xs" : "text-ink-muted hover:text-ink"
+                )}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            loadWorkspace();
+            loadCampaigns();
+            loadSuppressions();
+          }}
+        >
+          <RefreshCw className="h-3.5 w-3.5" /> Refresh
+        </Button>
+      </div>
+
+      {/* TAB 1: SEND CAMPAIGN (OR EMPTY TEMPLATE PROMPT FOR ANANTA) */}
+      {tab === "send" && (
+        <>
+          {!hasTemplates ? (
+            <Card className="p-12 text-center border-2 border-dashed border-border">
+              <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-50 text-amber-600 border border-amber-200">
+                <FileCode2 className="h-7 w-7" />
+              </div>
+              <h2 className="text-lg font-extrabold text-ink">
+                No email template added for {orgName}
+              </h2>
+              <p className="mx-auto mt-1.5 max-w-md text-xs text-ink-muted leading-relaxed">
+                Email sending is locked until an HTML marketing template is configured for{" "}
+                <strong>{orgName}</strong>. Upload an <code className="font-mono">.html</code> template
+                file and it will be saved automatically to <code className="font-mono">email_templates</code>.
+              </p>
+              <div className="mt-5 flex items-center justify-center gap-3">
+                {canAdd ? (
+                  <Button type="button" variant="primary" onClick={() => openUploadModal()}>
+                    <Upload className="h-4 w-4" /> Please Add / Upload HTML Template
+                  </Button>
+                ) : (
+                  <span className="text-xs font-semibold text-ink-faint">
+                    Contact an Administrator to upload a template for {orgName}.
+                  </span>
+                )}
+                {!workspace.smtp.configured && (
+                  <Link href="/settings?tab=email">
+                    <Button type="button" variant="secondary">
+                      <Settings className="h-4 w-4" /> Configure SMTP
+                    </Button>
+                  </Link>
+                )}
+              </div>
+            </Card>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              {/* Left Column: Campaign Settings & Audience */}
+              <div className="lg:col-span-6 flex flex-col gap-4">
+                <Card className="p-5 flex flex-col gap-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-extrabold text-ink">1. Choose Template &amp; Email Details</h2>
+                    {workspace.templates.length > 1 && (
+                      <span className="text-[11px] font-semibold text-primary-600">
+                        {workspace.templates.length} templates available
+                      </span>
+                    )}
+                  </div>
+
+                  {workspace.templates.length > 1 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {workspace.templates.map((t) => {
+                        const chosen = t.id === activeTemplate?.id;
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedTemplateId(t.id);
+                              if (t.default_subject) setSubject(t.default_subject);
+                            }}
+                            className={clsx(
+                              "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer transition-colors",
+                              chosen
+                                ? "bg-primary-500 border-primary-500 text-white shadow-2xs"
+                                : "bg-white border-border text-ink hover:bg-surface-hover"
+                            )}
+                          >
+                            <FileCode2 className="h-3 w-3" />
+                            <span>{t.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-ink-muted mb-1">
+                        HTML Template
+                      </label>
+                      <select
+                        value={activeTemplate?.id || ""}
+                        onChange={(e) => {
+                          const id = Number(e.target.value);
+                          setSelectedTemplateId(id);
+                          const chosen = workspace.templates.find((t) => t.id === id);
+                          if (chosen?.default_subject) setSubject(chosen.default_subject);
+                        }}
+                        className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs font-semibold text-ink"
+                      >
+                        {workspace.templates.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name} ({t.file_name})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-ink-muted mb-1">
+                        Campaign Label
+                      </label>
+                      <input
+                        type="text"
+                        value={campaignName}
+                        onChange={(e) => setCampaignName(e.target.value)}
+                        placeholder="e.g. December Export Outreach"
+                        className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs text-ink"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-ink-muted mb-1">
+                      Email Subject *
+                    </label>
+                    <input
+                      type="text"
+                      value={subject}
+                      onChange={(e) => setSubject(e.target.value)}
+                      placeholder="Enter email subject line..."
+                      className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs font-semibold text-ink"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-ink-muted mb-1">
+                        Reply-To Email
+                      </label>
+                      <input
+                        type="email"
+                        value={replyTo}
+                        onChange={(e) => setReplyTo(e.target.value)}
+                        placeholder={workspace.smtp.reply_to || "sales@..."}
+                        className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs text-ink"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-ink-muted mb-1">
+                        Delay Between Mails (s)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min="0"
+                        max="60"
+                        value={delaySeconds}
+                        onChange={(e) => setDelaySeconds(e.target.value)}
+                        className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs text-ink"
+                      />
+                    </div>
+                    <div className="flex items-end pb-1">
+                      <label className="flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={disableCc}
+                          onChange={(e) => setDisableCc(e.target.checked)}
+                          className="h-4 w-4 accent-[var(--color-primary-500)]"
+                        />
+                        No CC (--no-cc)
+                      </label>
+                    </div>
+                  </div>
+
+                  {!disableCc && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-ink-muted mb-1">
+                          CC Emails (comma-separated)
+                        </label>
+                        <input
+                          type="text"
+                          value={ccEmails}
+                          onChange={(e) => setCcEmails(e.target.value)}
+                          placeholder="sales@..."
+                          className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs text-ink"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-ink-muted mb-1">
+                          BCC Emails (comma-separated)
+                        </label>
+                        <input
+                          type="text"
+                          value={bccEmails}
+                          onChange={(e) => setBccEmails(e.target.value)}
+                          placeholder="archive@..."
+                          className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs text-ink"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Attachment */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-sunken/30 px-3 py-2">
+                    <div className="flex items-center gap-2 text-xs text-ink-muted truncate">
+                      <Paperclip className="h-3.5 w-3.5 shrink-0" />
+                      {attachmentFile ? (
+                        <span className="font-semibold text-ink truncate">
+                          {attachmentFile.name} ({(attachmentFile.size / 1024).toFixed(1)} KB)
+                        </span>
+                      ) : (
+                        <span>Optional attachment (Catalog / Brochure PDF)</span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        ref={attachInputRef}
+                        type="file"
+                        className="hidden"
+                        onChange={(e) => setAttachmentFile(e.target.files?.[0] || null)}
+                      />
+                      {attachmentFile && (
+                        <button
+                          type="button"
+                          onClick={() => setAttachmentFile(null)}
+                          className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      )}
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => attachInputRef.current?.click()}
+                      >
+                        Choose File
+                      </Button>
+                    </div>
+                  </div>
+                </Card>
+
+                {/* Audience Card */}
+                <Card className="p-5 flex flex-col gap-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-extrabold text-ink">2. Select Recipients</h2>
+                    <div className="flex items-center gap-1.5">
+                      <span className="rounded-full bg-primary-50 border border-primary-100 px-2.5 py-0.5 text-xs font-bold text-primary-700">
+                        ~{estimatedRecipientsCount} recipient(s)
+                      </span>
+                      {estimatedRecipientsCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={openRecipientsPreview}
+                          title="View selected contacts"
+                          className="inline-flex items-center gap-1 rounded-full border border-border bg-white px-2.5 py-0.5 text-xs font-semibold text-ink hover:bg-surface-hover cursor-pointer"
+                        >
+                          <Eye className="h-3.5 w-3.5 text-primary-600" />
+                          <span>View</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Excel Leads Book Selector */}
+                  <div className="rounded-xl border border-border bg-primary-50/25 p-3.5 flex flex-col gap-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-extrabold text-ink">
+                        <FileSpreadsheet className="h-4 w-4 text-primary-600" />
+                        <span>Excel Leads Book ({workspace.leads_count ?? 0} total)</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setTab("leads")}
+                        className="text-xs font-bold text-primary-600 hover:underline cursor-pointer"
+                      >
+                        Open / Upload Excel →
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setLeadTargetMode("none")}
+                        className={clsx(
+                          "rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer",
+                          leadTargetMode === "none"
+                            ? "bg-primary-500 border-primary-500 text-white"
+                            : "bg-white border-border text-ink-muted hover:text-ink"
+                        )}
+                      >
+                        None
+                      </button>
+                      {(workspace.leads_count ?? 0) > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLeadTargetMode("all");
+                            setScopeLeadsPreview([]);
+                          }}
+                          className={clsx(
+                            "rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer",
+                            leadTargetMode === "all"
+                              ? "bg-primary-500 border-primary-500 text-white"
+                              : "bg-white border-border text-ink hover:bg-surface-hover"
+                          )}
+                        >
+                          All Active Leads ({effectiveAllLeadsCount})
+                        </button>
+                      )}
+                      {selectedBookLeads.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setLeadTargetMode("selected")}
+                          className={clsx(
+                            "rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer",
+                            leadTargetMode === "selected"
+                              ? "bg-primary-500 border-primary-500 text-white"
+                              : "bg-white border-border text-ink hover:bg-surface-hover"
+                          )}
+                        >
+                          Selected Bulk ({selectedBookLeads.length})
+                        </button>
+                      )}
+                      {(workspace.lead_lists || []).map((ll) => {
+                        const isThis =
+                          leadTargetMode === "filtered" && leadFilterConfig.listName === ll.list_name;
+                        return (
+                          <button
+                            key={ll.list_name}
+                            type="button"
+                            onClick={() => {
+                              setLeadTargetMode("filtered");
+                              setScopeLeadsPreview([]);
+                              setLeadFilterConfig({
+                                listName: ll.list_name,
+                                sendStatus: "",
+                                search: "",
+                                estimatedCount: ll.count,
+                              });
+                            }}
+                            className={clsx(
+                              "rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer",
+                              isThis
+                                ? "bg-primary-500 border-primary-500 text-white"
+                                : "bg-white border-border text-ink hover:bg-surface-hover"
+                            )}
+                          >
+                            {ll.list_name || "Imported"} ({isThis ? effectiveFilteredLeadsCount : ll.count})
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {leadTargetMode === "selected" && selectedBookLeads.length > 0 && (
+                      <div className="flex items-center justify-between gap-2 text-[11.5px] text-ink-muted bg-white rounded-lg border border-border px-2.5 py-1.5">
+                        <span className="truncate">
+                          {selectedBookLeads
+                            .slice(0, 3)
+                            .map((l) => l.name || l.email)
+                            .join(", ")}
+                          {selectedBookLeads.length > 3 ? ` +${selectedBookLeads.length - 3} more` : ""}
+                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={openRecipientsPreview}
+                            title="View selected contacts"
+                            className="inline-flex items-center gap-1 rounded-md border border-border bg-surface-sunken/40 px-2 py-0.5 text-[11px] font-semibold text-ink hover:bg-surface-hover cursor-pointer"
+                          >
+                            <Eye className="h-3 w-3 text-primary-600" /> View
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedBookLeads([]);
+                              setLeadTargetMode("none");
+                            }}
+                            className="text-rose-600 font-semibold hover:underline cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {(leadTargetMode === "all" || leadTargetMode === "filtered") && (
+                      <div className="flex items-center justify-between gap-2 text-[11.5px] text-primary-700 font-semibold bg-white rounded-lg border border-border px-2.5 py-1.5">
+                        <span className="truncate">
+                          {leadTargetMode === "all"
+                            ? `Targeting ${effectiveAllLeadsCount} active leads${
+                                excludedLeadCount > 0 ? ` (${excludedLeadCount} excluded)` : ""
+                              }`
+                            : `Targeting list: ${leadFilterConfig.listName || "Filtered"}${
+                                leadFilterConfig.sendStatus ? ` (${leadFilterConfig.sendStatus})` : ""
+                              } — ${effectiveFilteredLeadsCount} contact(s)${
+                                excludedLeadCount > 0 ? ` (${excludedLeadCount} excluded)` : ""
+                              }`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={openRecipientsPreview}
+                          title="Preview contacts in this selection"
+                          className="inline-flex items-center gap-1 rounded-md border border-border bg-surface-sunken/40 px-2 py-0.5 text-[11px] font-semibold text-ink hover:bg-surface-hover shrink-0 cursor-pointer"
+                        >
+                          <Eye className="h-3 w-3 text-primary-600" /> View
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Client Groups */}
+                  {workspace.client_groups.length > 0 && (
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-ink-faint mb-1.5">
+                        CRM Client Groups
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {workspace.client_groups.map((g) => {
+                          const active = selectedGroupIds.includes(g.id);
+                          return (
+                            <button
+                              key={g.id}
+                              type="button"
+                              onClick={() =>
+                                setSelectedGroupIds((prev) =>
+                                  prev.includes(g.id) ? prev.filter((x) => x !== g.id) : [...prev, g.id]
+                                )
+                              }
+                              className={clsx(
+                                "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold cursor-pointer transition-colors",
+                                active
+                                  ? "bg-primary-500 border-primary-500 text-white"
+                                  : "bg-white border-border text-ink hover:bg-surface-hover"
+                              )}
+                            >
+                              <Users className="h-3 w-3" />
+                              {g.name} ({g.client_ids.length})
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* CRM Clients Picker */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-xs font-semibold text-ink-muted">
+                        CRM Clients with Email ({selectedClientIds.length} / {workspace.clients.length} selected)
+                      </span>
+                      <div className="flex items-center gap-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedClientIds(filteredClients.map((c) => c.id))}
+                          className="font-semibold text-primary-600 hover:underline cursor-pointer"
+                        >
+                          Select all
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedClientIds([])}
+                          className="font-semibold text-ink-muted hover:underline cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
+                    <div className="relative mb-2">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" />
+                      <input
+                        type="text"
+                        value={clientSearch}
+                        onChange={(e) => setClientSearch(e.target.value)}
+                        placeholder="Search CRM clients by name, company, or email..."
+                        className="h-8 w-full rounded-lg border border-border bg-white pl-8 pr-3 text-xs text-ink"
+                      />
+                    </div>
+                    <div className="max-h-36 overflow-y-auto rounded-lg border border-border divide-y divide-border/60 bg-white">
+                      {filteredClients.length === 0 ? (
+                        <p className="p-3 text-center text-xs text-ink-faint">No CRM clients with email found.</p>
+                      ) : (
+                        filteredClients.map((c) => {
+                          const checked = selectedClientIds.includes(c.id);
+                          return (
+                            <label
+                              key={c.id}
+                              className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs hover:bg-surface-hover cursor-pointer"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setSelectedClientIds((prev) =>
+                                      checked ? prev.filter((x) => x !== c.id) : [...prev, c.id]
+                                    )
+                                  }
+                                  className="h-3.5 w-3.5 accent-[var(--color-primary-500)]"
+                                />
+                                <span className="font-semibold text-ink truncate">{c.client_name}</span>
+                                {c.company_name && (
+                                  <span className="text-ink-faint truncate">({c.company_name})</span>
+                                )}
+                              </div>
+                              <span className="font-mono text-[11px] text-ink-muted shrink-0">
+                                {c.email}
+                              </span>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+
+                  {/* CSV / TXT Leads Import */}
+                  <div className="rounded-lg border border-border bg-surface-sunken/30 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-ink">
+                        <FileSpreadsheet className="h-4 w-4 text-primary-600" />
+                        <span>Upload CSV / TXT Leads File (e.g. leads.csv)</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          ref={csvInputRef}
+                          type="file"
+                          accept=".csv,.txt"
+                          className="hidden"
+                          onChange={(e) => handleCsvChange(e.target.files?.[0] || null)}
+                        />
+                        {csvFile && (
+                          <button
+                            type="button"
+                            onClick={() => handleCsvChange(null)}
+                            className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        )}
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => csvInputRef.current?.click()}
+                        >
+                          {csvFile ? csvFile.name : "Choose CSV / TXT"}
+                        </Button>
+                      </div>
+                    </div>
+                    {csvPreview && (
+                      <p className="mt-2 text-[11.5px] text-emerald-700 font-semibold">
+                        {csvPreview.valid_count} valid recipient(s) ready
+                        {csvPreview.suppressed_skipped > 0
+                          ? ` · ${csvPreview.suppressed_skipped} opted-out skipped`
+                          : ""}
+                        {csvPreview.invalid_count > 0
+                          ? ` · ${csvPreview.invalid_count} invalid ignored`
+                          : ""}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Manual Recipients */}
+                  <div>
+                    <label className="block text-xs font-semibold text-ink-muted mb-1">
+                      Additional / Manual Emails (comma or line-separated)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={manualEmails}
+                      onChange={(e) => setManualEmails(e.target.value)}
+                      placeholder={"buyer1@company.com\nbuyer2@company.com"}
+                      className="w-full rounded-lg border border-border bg-white p-2.5 text-xs font-mono text-ink"
+                    />
+                  </div>
+
+                  {/* Launch Buttons */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border">
+                    <span className="text-[11.5px] text-ink-muted">
+                      Est. send duration:{" "}
+                      <strong>
+                        ~{Math.ceil(estimatedRecipientsCount * (parseFloat(delaySeconds || "2") || 0))}s
+                      </strong>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {canAdd && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          loading={launching}
+                          disabled={estimatedRecipientsCount === 0}
+                          onClick={() => handleCreateCampaign(false)}
+                        >
+                          Save Draft
+                        </Button>
+                      )}
+                      {canSubmit && (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          loading={launching}
+                          disabled={estimatedRecipientsCount === 0 || !workspace.smtp.configured}
+                          onClick={() => handleCreateCampaign(true)}
+                        >
+                          <Send className="h-3.5 w-3.5" /> Launch Campaign
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </Card>
+              </div>
+
+              {/* Right Column: Live Template Preview */}
+              <div className="lg:col-span-6">
+                <Card className="overflow-hidden border border-border flex flex-col h-full min-h-[600px]">
+                  <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-sunken/30 px-4 py-2.5">
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-ink truncate">
+                        Live Preview — {activeTemplate?.name}
+                      </p>
+                      <p className="text-[11px] text-ink-faint font-mono truncate">
+                        email_templates/{activeTemplate?.disk_relative_path || activeTemplate?.file_name}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 rounded-lg border border-border bg-white p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewDevice("desktop")}
+                        className={clsx(
+                          "inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold cursor-pointer",
+                          previewDevice === "desktop"
+                            ? "bg-primary-500 text-white"
+                            : "text-ink-muted hover:text-ink"
+                        )}
+                      >
+                        <Monitor className="h-3 w-3" /> Desktop
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewDevice("mobile")}
+                        className={clsx(
+                          "inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold cursor-pointer",
+                          previewDevice === "mobile"
+                            ? "bg-primary-500 text-white"
+                            : "text-ink-muted hover:text-ink"
+                        )}
+                      >
+                        <Smartphone className="h-3 w-3" /> Mobile
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex-1 bg-slate-100 p-4 flex justify-center overflow-auto">
+                    <iframe
+                      title="Email Template Preview"
+                      sandbox=""
+                      srcDoc={activeTemplate?.html_content || "<p>No template HTML</p>"}
+                      className={clsx(
+                        "bg-white rounded-lg shadow-sm border border-border transition-all h-[640px]",
+                        previewDevice === "mobile" ? "w-[375px]" : "w-full"
+                      )}
+                    />
+                  </div>
+                </Card>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* TAB 2: EXCEL LEADS BOOK */}
+      {tab === "leads" && (
+        <LeadsBookTab
+          orgName={orgName}
+          hasTemplates={hasTemplates}
+          smtpConfigured={workspace.smtp.configured}
+          templates={workspace.templates}
+          canAdd={canAdd}
+          canEdit={canEdit}
+          canDelete={canDelete}
+          canSubmit={canSubmit}
+          onRefreshWorkspace={loadWorkspace}
+          onRequestUploadTemplate={() => openUploadModal()}
+          onSendSelectedLeads={(picked) => {
+            setSelectedBookLeads(picked);
+            setLeadTargetMode("selected");
+            setTab("send");
+          }}
+          onSendAllOrFiltered={(opts) => {
+            setLeadTargetMode(opts.scope);
+            setLeadFilterConfig({
+              listName: opts.listName,
+              sendStatus: opts.sendStatus,
+              search: opts.search,
+              estimatedCount: opts.estimatedCount,
+            });
+            setTab("send");
+          }}
+        />
+      )}
+
+      {/* TAB 3: EMAIL TEMPLATES */}
+      {tab === "templates" && (
+        <div className="flex flex-col gap-4">
+          {!hasTemplates ? (
+            <Card className="p-12 text-center">
+              <p className="text-sm font-bold text-ink">No HTML templates found for {orgName}.</p>
+              <p className="mt-1 text-xs text-ink-muted">
+                Upload an <code className="font-mono">.html</code> file and it will be saved in{" "}
+                <code className="font-mono">email_templates/{workspace.organization.slug}/</code>.
+              </p>
+              {canAdd && (
+                <Button type="button" variant="primary" size="sm" className="mt-4" onClick={() => openUploadModal()}>
+                  <Plus className="h-3.5 w-3.5" /> Add Template
+                </Button>
+              )}
+            </Card>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {workspace.templates.map((tpl) => (
+                <Card key={tpl.id} className="p-4 flex flex-col justify-between gap-3 border border-border">
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <h3 className="text-sm font-extrabold text-ink truncate">{tpl.name}</h3>
+                          {tpl.is_default && (
+                            <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-50 border border-amber-300 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                              <Star className="h-2.5 w-2.5 fill-amber-500" /> Default
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 text-[11px] font-mono text-primary-600 truncate">
+                          email_templates/{tpl.disk_relative_path || tpl.file_name}
+                        </p>
+                      </div>
+                    </div>
+                    {tpl.default_subject && (
+                      <p className="mt-2 text-xs text-ink-muted line-clamp-2">
+                        <span className="font-semibold text-ink">Subject:</span> {tpl.default_subject}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-border">
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      onClick={() => {
+                        setSelectedTemplateId(tpl.id);
+                        if (tpl.default_subject) setSubject(tpl.default_subject);
+                        setTab("send");
+                      }}
+                    >
+                      <Send className="h-3.5 w-3.5" /> Use to Send
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setPreviewModalTpl(tpl)}
+                    >
+                      <Eye className="h-3.5 w-3.5" /> Preview
+                    </Button>
+                    <a
+                      href={`${getApiBaseUrl()}/api/marketing/templates/${tpl.id}/download/`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <Button type="button" variant="secondary" size="sm">
+                        <Download className="h-3.5 w-3.5" /> HTML
+                      </Button>
+                    </a>
+                    {canEdit && !tpl.is_default && (
+                      <Button type="button" variant="secondary" size="sm" onClick={() => handleSetDefault(tpl)}>
+                        Set Default
+                      </Button>
+                    )}
+                    {canEdit && (
+                      <Button type="button" variant="secondary" size="sm" onClick={() => openUploadModal(tpl)}>
+                        Replace / Edit
+                      </Button>
+                    )}
+                    {canDelete && (
+                      <Button type="button" variant="secondary" size="sm" onClick={() => handleDeleteTemplate(tpl)}>
+                        <Trash2 className="h-3.5 w-3.5 text-rose-600" />
+                      </Button>
+                    )}
+                  </div>
+                </Card>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: CAMPAIGNS & DELIVERY LOGS */}
+      {tab === "campaigns" && (
+        <Card className="overflow-hidden border border-border">
+          {campaigns.length === 0 ? (
+            <div className="p-12 text-center text-xs text-ink-muted">
+              No marketing campaigns created yet for {orgName}.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-surface-sunken/50 border-b border-border text-[11px] font-bold uppercase text-ink-faint">
+                  <tr>
+                    <th className="px-4 py-3">Campaign</th>
+                    <th className="px-4 py-3">Template</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Progress</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {campaigns.map((camp) => {
+                    const pct =
+                      camp.total_recipients > 0
+                        ? Math.round(((camp.sent_count + camp.failed_count) / camp.total_recipients) * 100)
+                        : 0;
+                    return (
+                      <tr key={camp.id} className="hover:bg-surface-hover/50">
+                        <td className="px-4 py-3">
+                          <p className="font-bold text-ink">{camp.name}</p>
+                          <p className="text-[11px] text-ink-muted truncate max-w-xs">{camp.subject}</p>
+                        </td>
+                        <td className="px-4 py-3 text-ink-muted">{camp.template_name || "—"}</td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={clsx(
+                              "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold capitalize",
+                              CAMPAIGN_BADGES[camp.status] || CAMPAIGN_BADGES.draft
+                            )}
+                          >
+                            {camp.status === "sending" && <Loader2 className="h-3 w-3 animate-spin" />}
+                            {camp.status}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 min-w-[170px]">
+                          <div className="flex items-center justify-between text-[11px] font-semibold mb-1">
+                            <span className="text-emerald-700">{camp.sent_count} sent</span>
+                            {camp.failed_count > 0 && (
+                              <span className="text-rose-600">{camp.failed_count} failed</span>
+                            )}
+                            <span className="text-ink-faint">/ {camp.total_recipients}</span>
+                          </div>
+                          <div className="h-1.5 w-full rounded-full bg-surface-sunken overflow-hidden">
+                            <div
+                              className="h-full bg-primary-500 transition-all"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                            {canSubmit && (camp.status === "draft" || camp.status === "paused") && (
+                              <Button
+                                type="button"
+                                variant="primary"
+                                size="sm"
+                                onClick={() => campaignAction(camp, "launch")}
+                              >
+                                <Play className="h-3 w-3" /> {camp.status === "paused" ? "Resume" : "Launch"}
+                              </Button>
+                            )}
+                            {canSubmit && camp.status === "sending" && (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => campaignAction(camp, "pause")}
+                              >
+                                <Pause className="h-3 w-3" /> Pause
+                              </Button>
+                            )}
+                            {canSubmit && camp.failed_count > 0 && camp.status !== "sending" && (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => campaignAction(camp, "retry-failed")}
+                              >
+                                <RotateCcw className="h-3 w-3" /> Retry Failed
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => openRecipientLogs(camp)}
+                            >
+                              Logs
+                            </Button>
+                            <a
+                              href={`${getApiBaseUrl()}/api/marketing/campaigns/${camp.id}/export-csv/`}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              <Button type="button" variant="secondary" size="sm">
+                                <Download className="h-3 w-3" /> CSV
+                              </Button>
+                            </a>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      )}
+
+      {/* TAB 4: SUPPRESSION / OPT-OUT LIST */}
+      {tab === "suppressions" && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <Card className="lg:col-span-4 p-4 h-fit">
+            <h3 className="text-sm font-extrabold text-ink mb-3">Block / Unsubscribe Email</h3>
+            <form onSubmit={handleAddSuppression} className="flex flex-col gap-3">
+              <input
+                type="email"
+                required
+                value={newSuppressEmail}
+                onChange={(e) => setNewSuppressEmail(e.target.value)}
+                placeholder="email@domain.com"
+                className="h-9 rounded-lg border border-border bg-white px-3 text-xs text-ink"
+              />
+              <select
+                value={newSuppressReason}
+                onChange={(e) => setNewSuppressReason(e.target.value as "manual" | "unsubscribed" | "bounced")}
+                className="h-9 rounded-lg border border-border bg-white px-3 text-xs text-ink"
+              >
+                <option value="unsubscribed">Unsubscribed</option>
+                <option value="bounced">Hard Bounced</option>
+                <option value="manual">Manual Block</option>
+              </select>
+              <input
+                type="text"
+                value={newSuppressNotes}
+                onChange={(e) => setNewSuppressNotes(e.target.value)}
+                placeholder="Optional note..."
+                className="h-9 rounded-lg border border-border bg-white px-3 text-xs text-ink"
+              />
+              <Button type="submit" variant="primary" size="sm" disabled={!canAdd && !canEdit}>
+                Add to Suppression List
+              </Button>
+            </form>
+          </Card>
+
+          <Card className="lg:col-span-8 overflow-hidden border border-border">
+            {suppressions.length === 0 ? (
+              <p className="p-10 text-center text-xs text-ink-muted">No blocked/unsubscribed emails for {orgName}.</p>
+            ) : (
+              <div className="divide-y divide-border">
+                {suppressions.map((s) => (
+                  <div key={s.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs">
+                    <div>
+                      <p className="font-mono font-bold text-ink">{s.email}</p>
+                      <p className="text-[11px] text-ink-muted capitalize">
+                        {s.reason}
+                        {s.notes ? ` · ${s.notes}` : ""}
+                      </p>
+                    </div>
+                    {canDelete && (
+                      <Button type="button" variant="secondary" size="sm" onClick={() => handleDeleteSuppression(s)}>
+                        <Trash2 className="h-3.5 w-3.5 text-rose-600" />
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        </div>
+      )}
+
+      {/* MODAL: UPLOAD / EDIT HTML TEMPLATE */}
+      {tplModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <Card className="w-full max-w-lg p-5 shadow-xl">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-sm font-extrabold text-ink">
+                {editingTpl ? `Update Template: ${editingTpl.name}` : `Upload HTML Template for ${orgName}`}
+              </h3>
+              <button type="button" onClick={() => setTplModalOpen(false)} className="text-ink-faint hover:text-ink">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveTemplate} className="flex flex-col gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-ink-muted mb-1">Template Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={tplName}
+                  onChange={(e) => setTplName(e.target.value)}
+                  placeholder="e.g. Ananta Corporate Brochure"
+                  className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs text-ink"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-ink-muted mb-1">Default Email Subject</label>
+                <input
+                  type="text"
+                  value={tplSubject}
+                  onChange={(e) => setTplSubject(e.target.value)}
+                  placeholder="Default subject when selecting this template..."
+                  className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs text-ink"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-ink-muted mb-1">
+                  HTML File (.html / .htm) {editingTpl ? "(Optional to replace)" : "*"}
+                </label>
+                <input
+                  type="file"
+                  accept=".html,.htm"
+                  onChange={(e) => setTplFile(e.target.files?.[0] || null)}
+                  className="w-full rounded-lg border border-border bg-surface-sunken/30 p-2 text-xs text-ink"
+                />
+                <p className="mt-1 text-[11px] text-ink-faint">
+                  Saved cleanly under <code className="font-mono">email_templates/{workspace.organization.slug}/</code>
+                </p>
+              </div>
+              <label className="flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={tplIsDefault}
+                  onChange={(e) => setTplIsDefault(e.target.checked)}
+                  className="h-4 w-4 accent-[var(--color-primary-500)]"
+                />
+                Set as default template for {orgName}
+              </label>
+              <div className="flex justify-end gap-2 pt-2 border-t border-border">
+                <Button type="button" variant="secondary" size="sm" onClick={() => setTplModalOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" variant="primary" size="sm" loading={savingTpl}>
+                  <Upload className="h-3.5 w-3.5" /> {editingTpl ? "Save Changes" : "Upload Template"}
+                </Button>
+              </div>
+            </form>
+          </Card>
+        </div>
+      )}
+
+      {/* MODAL: SEND TEST EMAIL */}
+      {testModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <Card className="w-full max-w-md p-5 shadow-xl">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-sm font-extrabold text-ink">Send Test Email (--test --no-cc)</h3>
+              <button type="button" onClick={() => setTestModalOpen(false)} className="text-ink-faint hover:text-ink">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSendTestEmail} className="flex flex-col gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-ink-muted mb-1">
+                  Select Template *
+                </label>
+                <select
+                  value={activeTemplate?.id || ""}
+                  onChange={(e) => {
+                    const id = Number(e.target.value);
+                    setSelectedTemplateId(id);
+                    const chosen = workspace.templates.find((t) => t.id === id);
+                    if (chosen?.default_subject) setSubject(chosen.default_subject);
+                  }}
+                  className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs font-semibold text-ink"
+                >
+                  {workspace.templates.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.file_name}){t.is_default ? " — Default" : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-ink-muted mb-1">Test Recipient Email *</label>
+                <input
+                  type="email"
+                  required
+                  value={testTargetEmail}
+                  onChange={(e) => setTestTargetEmail(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs text-ink"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="secondary" size="sm" onClick={() => setTestModalOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" variant="primary" size="sm" loading={sendingTest}>
+                  <Send className="h-3.5 w-3.5" /> Send Test
+                </Button>
+              </div>
+            </form>
+          </Card>
+        </div>
+      )}
+
+      {/* MODAL: TEMPLATE PREVIEW */}
+      {previewModalTpl && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <Card className="w-full max-w-4xl h-[85vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="flex items-center justify-between border-b border-border px-4 py-3 bg-white">
+              <div>
+                <h3 className="text-sm font-extrabold text-ink">{previewModalTpl.name}</h3>
+                <p className="text-[11px] font-mono text-ink-faint">{previewModalTpl.file_name}</p>
+              </div>
+              <button type="button" onClick={() => setPreviewModalTpl(null)} className="text-ink-faint hover:text-ink">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 bg-slate-100 p-4 overflow-auto">
+              <iframe
+                title={previewModalTpl.name}
+                sandbox=""
+                srcDoc={previewModalTpl.html_content || ""}
+                className="w-full h-full bg-white rounded-lg border border-border"
+              />
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* MODAL: RECIPIENT DELIVERY LOGS */}
+      {logCampaign && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <Card className="w-full max-w-3xl max-h-[82vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="flex items-center justify-between border-b border-border px-4 py-3 bg-white">
+              <div>
+                <h3 className="text-sm font-extrabold text-ink">Delivery Log — {logCampaign.name}</h3>
+                <p className="text-xs text-ink-muted">
+                  {logCampaign.sent_count} sent · {logCampaign.failed_count} failed · {logCampaign.total_recipients} total
+                </p>
+              </div>
+              <button type="button" onClick={() => setLogCampaign(null)} className="text-ink-faint hover:text-ink">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-border p-2">
+              {logLoading ? (
+                <p className="p-8 text-center text-xs text-ink-muted">Loading recipients...</p>
+              ) : (
+                logRecipients.map((r) => (
+                  <div key={r.id} className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
+                    <div className="min-w-0">
+                      <p className="font-mono font-semibold text-ink truncate">{r.email}</p>
+                      {(r.name || r.company_name) && (
+                        <p className="text-[11px] text-ink-muted truncate">
+                          {r.name} {r.company_name ? `(${r.company_name})` : ""}
+                        </p>
+                      )}
+                      {r.error_message && <p className="text-[11px] text-rose-600">{r.error_message}</p>}
+                    </div>
+                    <span
+                      className={clsx(
+                        "rounded-full px-2 py-0.5 text-[10.5px] font-bold uppercase shrink-0",
+                        r.status === "sent"
+                          ? "bg-emerald-50 text-emerald-700"
+                          : r.status === "failed"
+                          ? "bg-rose-50 text-rose-700"
+                          : "bg-slate-100 text-slate-600"
+                      )}
+                    >
+                      {r.status}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* MODAL: VIEW SELECTED RECIPIENTS PROPERLY */}
+      {recipientsModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <Card className="w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3.5 bg-white">
+              <div>
+                <h3 className="text-sm font-extrabold text-ink">
+                  Selected Contacts ({estimatedRecipientsCount})
+                </h3>
+                <p className="text-xs text-ink-muted">
+                  Review all recipients included in this campaign before sending.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRecipientsModalOpen(false)}
+                className="text-ink-faint hover:text-ink cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="border-b border-border bg-surface-sunken/30 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" />
+                <input
+                  type="text"
+                  value={recipientsModalSearch}
+                  onChange={(e) => setRecipientsModalSearch(e.target.value)}
+                  placeholder="Search contacts by name, company, or email..."
+                  className="h-8 w-full rounded-lg border border-border bg-white pl-8 pr-3 text-xs text-ink"
+                />
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {excludedEmails.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setShowExcludedInModal((v) => !v)}
+                      className={clsx(
+                        "rounded-md border px-2 py-1 text-[11px] font-semibold cursor-pointer",
+                        showExcludedInModal
+                          ? "bg-amber-100 border-amber-300 text-amber-900"
+                          : "bg-white border-amber-300 text-amber-800 hover:bg-amber-50"
+                      )}
+                    >
+                      {showExcludedInModal
+                        ? `Back to Included`
+                        : `Excluded (${excludedEmails.length})`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExcludedEmails([]);
+                        setShowExcludedInModal(false);
+                      }}
+                      className="text-[11px] font-semibold text-primary-600 hover:underline cursor-pointer"
+                    >
+                      Restore all
+                    </button>
+                  </>
+                )}
+                <span className="text-[11px] font-semibold text-ink-muted">
+                  Ready: {estimatedRecipientsCount}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto">
+              {scopeLeadsLoading ? (
+                <div className="p-12 text-center text-xs text-ink-muted">
+                  <Loader2 className="mx-auto mb-2 h-5 w-5 animate-spin text-primary-500" />
+                  Loading matching leads...
+                </div>
+              ) : showExcludedInModal ? (
+                excludedEmails.length === 0 ? (
+                  <p className="p-10 text-center text-xs text-ink-muted">No contacts excluded.</p>
+                ) : (
+                  <div className="divide-y divide-border bg-white">
+                    {excludedEmails.map((em) => (
+                      <div key={em} className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs">
+                        <div>
+                          <p className="font-mono font-semibold text-ink">{em}</p>
+                          <p className="text-[11px] text-amber-700">Excluded from this campaign</p>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() =>
+                            setExcludedEmails((prev) => prev.filter((x) => x !== em))
+                          }
+                        >
+                          Include Back
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )
+              ) : resolvedPreviewContacts.filter((x) => !excludedEmails.includes(x.email.toLowerCase())).length === 0 ? (
+                <p className="p-10 text-center text-xs text-ink-muted">No matching contacts selected.</p>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead className="sticky top-0 bg-surface-sunken/90 border-b border-border text-[11px] font-bold uppercase text-ink-faint">
+                    <tr>
+                      <th className="px-4 py-2">Contact &amp; Email</th>
+                      <th className="px-4 py-2">Company / Phone</th>
+                      <th className="px-4 py-2">Source</th>
+                      <th className="px-4 py-2 text-right">Exclude</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border bg-white">
+                    {resolvedPreviewContacts
+                      .filter((x) => !excludedEmails.includes(x.email.toLowerCase()))
+                      .map((item) => {
+                        const lowerEmail = item.email.toLowerCase();
+                        return (
+                          <tr key={item.key} className="hover:bg-surface-hover/50">
+                            <td className="px-4 py-2.5">
+                              <p className="font-bold text-ink">{item.name || "—"}</p>
+                              <p className="font-mono text-[11px] text-primary-600">{item.email}</p>
+                            </td>
+                            <td className="px-4 py-2.5 text-ink-muted">
+                              <p className="font-semibold text-ink">{item.company || "—"}</p>
+                              {item.phone && <p className="font-mono text-[11px]">{item.phone}</p>}
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <span className="inline-block rounded-md bg-slate-100 px-2 py-0.5 text-[10.5px] font-semibold text-slate-700">
+                                {item.source}
+                              </span>
+                              {item.listName && (
+                                <p className="mt-0.5 text-[10.5px] text-ink-faint">{item.listName}</p>
+                              )}
+                            </td>
+                            <td className="px-4 py-2.5 text-right">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (item.leadId && leadTargetMode === "selected") {
+                                    setSelectedBookLeads((prev) => {
+                                      const next = prev.filter((l) => l.id !== item.leadId);
+                                      if (next.length === 0) setLeadTargetMode("none");
+                                      return next;
+                                    });
+                                  } else if (item.clientId) {
+                                    setSelectedClientIds((prev) => prev.filter((id) => id !== item.clientId));
+                                  } else {
+                                    setExcludedEmails((prev) =>
+                                      prev.includes(lowerEmail) ? prev : [...prev, lowerEmail]
+                                    );
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                title="Exclude this contact from campaign"
+                              >
+                                <X className="h-3 w-3" /> Exclude
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between border-t border-border bg-white px-5 py-3">
+              <span className="text-xs text-ink-muted">
+                Ready to send: <strong className="text-ink">{estimatedRecipientsCount}</strong> contact(s)
+              </span>
+              <Button type="button" variant="primary" size="sm" onClick={() => setRecipientsModalOpen(false)}>
+                Done
+              </Button>
+            </div>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}

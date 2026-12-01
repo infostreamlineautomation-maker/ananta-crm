@@ -156,4 +156,7 @@ export interface Paginated<T> {
   costing_totals?: CostingTotals;
   pending_approval_count?: number;
   request_counts?: OrderRequestCounts;
+  unread_chat_count?: number;
+  unread_notification_count?: number;
+  total_unread_count?: number;
 }

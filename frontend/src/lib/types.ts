@@ -144,14 +144,63 @@ export interface AppUser {
 
 export interface NotificationEntry {
   id: number;
+  audience?: "staff" | "client" | "all" | string;
   event_type: string;
   title: string;
   message: string;
+  client?: number | null;
+  client_id_resolved?: number | null;
+  client_name?: string | null;
   order: number | null;
   order_no: string | null;
+  quotation?: number | null;
+  quotation_no?: string | null;
+  order_approval_status?: string | null;
+  requires_action?: boolean;
   created_at: string;
   is_read: boolean;
   is_dismissed: boolean;
+}
+
+export interface InboxThread {
+  key: string;
+  channel: "client" | "team";
+  client_id: number | null;
+  title: string;
+  subtitle: string;
+  preview: string;
+  last_at: string | null;
+  unread_count: number;
+  pending_approvals: number;
+}
+
+export interface InboxMessage {
+  id: number;
+  channel: "client" | "team";
+  client: number | null;
+  client_name: string | null;
+  sender: number | null;
+  sender_name: string;
+  sender_role: string;
+  is_from_client: boolean;
+  is_mine: boolean;
+  order: number | null;
+  order_no: string | null;
+  quotation: number | null;
+  quotation_no: string | null;
+  body: string;
+  attachment: string | null;
+  attachment_url: string | null;
+  attachment_name: string;
+  created_at: string;
+}
+
+export interface InboxTimelineItem {
+  uid: string;
+  kind: "system" | "message";
+  created_at: string;
+  notification?: NotificationEntry;
+  message?: InboxMessage;
 }
 
 export interface Organization {
@@ -820,5 +869,144 @@ export interface Supplier {
   files: SupplierFile[];
   created_at: string;
   updated_at: string;
+}
+
+export interface MarketingTemplate {
+  id: number;
+  name: string;
+  slug: string;
+  default_subject: string;
+  file_name: string;
+  disk_relative_path: string;
+  html_content?: string;
+  is_default: boolean;
+  is_active: boolean;
+  created_by_name?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MarketingCampaign {
+  id: number;
+  template: number | null;
+  template_name: string;
+  name: string;
+  subject: string;
+  reply_to: string;
+  cc_emails: string;
+  bcc_emails: string;
+  disable_cc: boolean;
+  delay_seconds: string;
+  status: "draft" | "sending" | "paused" | "completed" | "failed" | "cancelled";
+  total_recipients: number;
+  sent_count: number;
+  failed_count: number;
+  pending_count: number;
+  attachment_name: string;
+  last_error: string;
+  created_by_name?: string;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface CampaignRecipientItem {
+  id: number;
+  email: string;
+  name: string;
+  company_name: string;
+  client: number | null;
+  client_name?: string;
+  status: "pending" | "sent" | "failed" | "skipped";
+  error_message: string;
+  sent_at: string | null;
+}
+
+export interface MarketingSuppressionItem {
+  id: number;
+  email: string;
+  reason: "unsubscribed" | "bounced" | "manual";
+  notes: string;
+  created_at: string;
+}
+
+export interface MarketingWorkspace {
+  organization: {
+    id: number;
+    name: string;
+    slug: string;
+    primary_color: string;
+    contact_email: string;
+  };
+  smtp: {
+    configured: boolean;
+    smtp_host?: string;
+    smtp_port?: number;
+    smtp_user?: string;
+    from_email?: string;
+    from_name?: string;
+    reply_to?: string;
+  };
+  has_templates: boolean;
+  templates: MarketingTemplate[];
+  clients: {
+    id: number;
+    client_name: string;
+    email: string;
+    client_type: string;
+    company_name: string;
+  }[];
+  client_groups: {
+    id: number;
+    name: string;
+    color: string;
+    client_ids: number[];
+  }[];
+  suppressed_count: number;
+  leads_count?: number;
+  lead_lists?: { list_name: string; count: number }[];
+  permissions: Record<string, boolean>;
+}
+
+export interface MarketingLeadItem {
+  id: number;
+  email: string;
+  name: string;
+  company_name: string;
+  phone: string;
+  city: string;
+  country: string;
+  list_name: string;
+  tags: string;
+  notes: string;
+  emails_sent_count: number;
+  last_sent_at: string | null;
+  last_send_status: string;
+  last_send_error: string;
+  created_by_name?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ExcelPreviewResponse {
+  filename: string;
+  sheets: string[];
+  sheet_name: string;
+  has_header: boolean;
+  headers: string[];
+  mapping: Record<string, number | null>;
+  total_rows: number;
+  sample_rows: string[][];
+}
+
+export interface LeadImportSummary {
+  list_name: string;
+  created_count: number;
+  updated_count: number;
+  skipped_existing_count: number;
+  suppressed_count: number;
+  duplicate_in_file_count: number;
+  invalid_count: number;
+  invalid_samples: string[];
 }
 

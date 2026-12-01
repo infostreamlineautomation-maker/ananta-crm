@@ -12,6 +12,7 @@ import {
   ExternalLink,
   FileCheck2,
   FileText,
+  MessageSquare,
   Package,
   Plus,
   Printer,
@@ -24,6 +25,7 @@ import {
 import clsx from "clsx";
 import { useAuth } from "@/lib/auth-context";
 import { apiFetch } from "@/lib/api";
+import { NotificationEntry } from "@/lib/types";
 import { formatCurrency, formatDate } from "@/lib/format";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -61,10 +63,13 @@ interface ClientQuotation {
 export function ClientPortalDashboard() {
   const { user, can } = useAuth();
   const canPlaceOrder = can("orders", "add");
+  const canNotifications = can("notifications", "view");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [orders, setOrders] = useState<ClientOrder[]>([]);
   const [quotations, setQuotations] = useState<ClientQuotation[]>([]);
+  const [recentUpdates, setRecentUpdates] = useState<NotificationEntry[]>([]);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [totals, setTotals] = useState({
     total_grand_total: "0.00",
     total_paid_amount: "0.00",
@@ -78,9 +83,12 @@ export function ClientPortalDashboard() {
       setLoading(true);
       setLoadError(null);
       try {
-        const [ordersRes, quotesRes] = await Promise.all([
+        const [ordersRes, quotesRes, notifsRes] = await Promise.all([
           apiFetch<any>("/api/orders/?page_size=100"),
           apiFetch<any>("/api/quotations/?page_size=20"),
+          canNotifications
+            ? apiFetch<any>("/api/notifications/?page_size=5").catch(() => null)
+            : Promise.resolve(null),
         ]);
 
         if (!cancelled) {
@@ -101,6 +109,11 @@ export function ClientPortalDashboard() {
             ? quotesRes
             : quotesRes.results || [];
           setQuotations(qList);
+
+          if (notifsRes && Array.isArray(notifsRes.results)) {
+            setRecentUpdates(notifsRes.results.filter((n: NotificationEntry) => !n.is_dismissed).slice(0, 4));
+            setUnreadChatCount(notifsRes.unread_chat_count ?? 0);
+          }
         }
       } catch (err: any) {
         if (!cancelled) {
@@ -356,6 +369,65 @@ export function ClientPortalDashboard() {
               </Button>
             </Link>
           </div>
+        </div>
+      )}
+
+      {/* Recent Updates & Direct Inbox */}
+      {canNotifications && (recentUpdates.length > 0 || unreadChatCount > 0) && (
+        <div className="rounded-xl border border-primary-200 bg-white p-4 shadow-2xs flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary-50 text-primary-600">
+                <MessageSquare className="h-4 w-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-ink flex items-center gap-2">
+                  <span>Recent Updates &amp; Messages</span>
+                  {unreadChatCount > 0 && (
+                    <span className="rounded-full bg-emerald-100 border border-emerald-200 px-2 py-0.5 text-[10.5px] font-bold text-emerald-800">
+                      {unreadChatCount} new message{unreadChatCount === 1 ? "" : "s"}
+                    </span>
+                  )}
+                </h3>
+                <p className="text-xs text-ink-muted">
+                  Order confirmations, pricing updates, dispatch alerts, and direct team chat.
+                </p>
+              </div>
+            </div>
+            <Link href="/notifications">
+              <Button variant="primary" size="sm" className="gap-1.5 text-xs font-bold">
+                <MessageSquare className="h-3.5 w-3.5" />
+                <span>Open Inbox &amp; Reply</span>
+              </Button>
+            </Link>
+          </div>
+          {recentUpdates.length > 0 && (
+            <div className="divide-y divide-border/60 rounded-lg border border-border/80 bg-surface-sunken/20">
+              {recentUpdates.map((u) => (
+                <Link
+                  key={u.id}
+                  href={
+                    u.quotation
+                      ? `/quotations/${u.quotation}`
+                      : u.order
+                      ? `/orders/${u.order}`
+                      : "/notifications"
+                  }
+                  className="flex items-center justify-between gap-3 px-3.5 py-2 hover:bg-surface-hover transition-colors text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <span className="font-bold text-ink">{u.title}</span>
+                    {u.message && (
+                      <span className="text-ink-muted ml-2 truncate inline-block max-w-md align-bottom">
+                        — {u.message}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[11px] font-semibold text-primary-600 shrink-0">View →</span>
+                </Link>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

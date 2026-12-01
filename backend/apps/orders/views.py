@@ -699,17 +699,55 @@ class OrderViewSet(ModuleViewSet):
                 action="approved",
                 details=detail_msg,
             )
+            price_note = (
+                f" Total Amount: {order.currency_code} {order.grand_total:,.2f}."
+                if (order.grand_total or Decimal("0")) > 0
+                else " Pricing will be updated shortly."
+            )
             Notification.objects.create(
                 organization=order.organization,
+                audience=Notification.AUDIENCE_CLIENT,
                 event_type=Notification.ORDER_APPROVED,
                 title=f"Order {order.order_no} Accepted",
-                message=f"Your order request ({prev_order_no}) has been confirmed as {order.order_no} by {approver_name}.",
+                message=f"Your order request ({prev_order_no}) is confirmed as {order.order_no} by {approver_name}.{price_note} Reply in Inbox if you want to convey anything.",
+                client=order.client,
                 order=order,
             )
+            self._resolve_client_request_notifications(order, request.user)
         except Exception:
             pass
 
         return Response(self.get_serializer(order).data)
+
+    def _resolve_client_request_notifications(self, order, actor):
+        """Mark pending client_order_requested alerts for `order` as read & dismissed
+        for staff once Admin has accepted or declined the request."""
+        from apps.accounts.models import User
+        from apps.notifications.models import Notification, NotificationRead
+
+        pending_notifs = list(
+            Notification.objects.filter(order=order, event_type=Notification.CLIENT_ORDER_REQUESTED)
+        )
+        if not pending_notifs:
+            return
+        now = timezone.now()
+        staff_ids = set(
+            User.objects.filter(
+                db_models.Q(organization_memberships__organization=order.organization)
+                | db_models.Q(is_superuser=True)
+            )
+            .exclude(user_type="portal_user")
+            .values_list("id", flat=True)
+        )
+        if actor and actor.id:
+            staff_ids.add(actor.id)
+        for notif in pending_notifs:
+            for uid in staff_ids:
+                row, _ = NotificationRead.objects.get_or_create(user_id=uid, notification=notif)
+                if not row.read_at:
+                    row.read_at = now
+                row.is_dismissed = True
+                row.save(update_fields=["read_at", "is_dismissed"])
 
     @action(detail=True, methods=["post"])
     def reject(self, request, pk=None):
@@ -740,11 +778,14 @@ class OrderViewSet(ModuleViewSet):
             )
             Notification.objects.create(
                 organization=order.organization,
+                audience=Notification.AUDIENCE_CLIENT,
                 event_type=Notification.ORDER_REJECTED,
                 title=f"Order {order.order_no} Declined",
-                message=reason[:490],
+                message=f"Reason: {reason[:400]}. Reply in Inbox if you would like to discuss or revise.",
+                client=order.client,
                 order=order,
             )
+            self._resolve_client_request_notifications(order, request.user)
         except Exception:
             pass
 

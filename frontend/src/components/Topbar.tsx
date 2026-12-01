@@ -15,6 +15,7 @@ import {
   Truck,
   FolderKanban,
   ClipboardCheck,
+  Mail,
   FileText,
   Calculator,
   BarChart3,
@@ -32,11 +33,19 @@ import { GlobalSearch } from "./search/GlobalSearch";
 
 interface Notification {
   id: number;
+  audience?: string;
   event_type: string;
   title: string;
   message: string;
+  client?: number | null;
+  client_id_resolved?: number | null;
+  client_name?: string | null;
   order: number | null;
   order_no: string | null;
+  quotation?: number | null;
+  quotation_no?: string | null;
+  order_approval_status?: string | null;
+  requires_action?: boolean;
   created_at: string;
   is_read: boolean;
   is_dismissed: boolean;
@@ -118,7 +127,10 @@ function getRouteInfo(pathname: string) {
     return { title: "System Settings", group: "Admin", parent: null, parentHref: null, icon: SettingsIcon };
   }
   if (pathname.startsWith("/notifications")) {
-    return { title: "Notifications", group: "System", parent: null, parentHref: null, icon: Bell };
+    return { title: "Inbox & Notifications", group: "Communication", parent: null, parentHref: null, icon: Bell };
+  }
+  if (pathname.startsWith("/marketing")) {
+    return { title: "Email Marketing", group: "Work", parent: null, parentHref: null, icon: Mail };
   }
   return { title: "Enterprise CRM", group: null, parent: null, parentHref: null, icon: LayoutDashboard };
 }
@@ -131,6 +143,8 @@ export function Topbar() {
   const [notifOpen, setNotifOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
+  const [serverUnreadNotifCount, setServerUnreadNotifCount] = useState<number | null>(null);
   const notifRef = useRef<HTMLDivElement>(null);
   const userRef = useRef<HTMLDivElement>(null);
 
@@ -138,14 +152,53 @@ export function Topbar() {
   const RouteIcon = routeInfo.icon;
 
   const canSeeNotifications = can("notifications", "view");
-  const unreadCount = notifications.filter((n) => !n.is_read && !n.is_dismissed).length;
+  const localUnreadNotifCount = notifications.filter((n) => !n.is_read && !n.is_dismissed).length;
+  const unreadNotifCount = serverUnreadNotifCount ?? localUnreadNotifCount;
+  const unreadCount = unreadNotifCount + unreadChatCount;
+
+  useEffect(() => {
+    const count = canSeeNotifications ? unreadCount : 0;
+    (window as Window & { __anantaUnreadCount?: number }).__anantaUnreadCount = count;
+    window.dispatchEvent(new CustomEvent("ananta:unread-count", { detail: { count } }));
+  }, [canSeeNotifications, unreadCount]);
 
   useEffect(() => {
     if (!canSeeNotifications) return;
-    apiFetch<Paginated<Notification>>("/api/notifications/")
-      .then((res) => setNotifications(res.results.filter((n) => !n.is_dismissed)))
-      .catch(() => {});
-  }, [canSeeNotifications]);
+    let active = true;
+    const loadNotifications = () => {
+      apiFetch<Paginated<Notification>>("/api/notifications/?page_size=25")
+        .then((res) => {
+          if (!active) return;
+          const visible = res.results.filter((n) => n.requires_action || !n.is_dismissed);
+          visible.sort((a, b) => Number(Boolean(b.requires_action)) - Number(Boolean(a.requires_action)));
+          setNotifications(visible);
+          setUnreadChatCount(res.unread_chat_count ?? 0);
+          setServerUnreadNotifCount(
+            typeof res.unread_notification_count === "number" ? res.unread_notification_count : null
+          );
+        })
+        .catch(() => {});
+    };
+    loadNotifications();
+    const handleRefresh = () => loadNotifications();
+    window.addEventListener("ananta:order-requests-updated", handleRefresh);
+    window.addEventListener("ananta:notifications-updated", handleRefresh);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") loadNotifications();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    // Gentle 45s poll strictly paused when tab is hidden to avoid background worker load
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") loadNotifications();
+    }, 45000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("ananta:order-requests-updated", handleRefresh);
+      window.removeEventListener("ananta:notifications-updated", handleRefresh);
+    };
+  }, [canSeeNotifications, pathname, notifOpen]);
 
   useEffect(() => {
     function onClickOutside(e: MouseEvent) {
@@ -157,17 +210,36 @@ export function Topbar() {
   }, []);
 
   async function markRead(n: Notification) {
+    if (!n.is_read) {
+      setServerUnreadNotifCount((prev) => (prev === null ? null : Math.max(0, prev - 1)));
+    }
     setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, is_read: true } : x)));
     try {
       await apiFetch(`/api/notifications/${n.id}/read/`, { method: "POST" });
+      window.dispatchEvent(new Event("ananta:notifications-updated"));
+    } catch {}
+  }
+
+  async function markAllRead() {
+    setNotifications((prev) =>
+      prev.map((x) => (x.requires_action ? x : { ...x, is_read: true }))
+    );
+    setServerUnreadNotifCount(notifications.filter((x) => x.requires_action).length);
+    try {
+      await apiFetch("/api/notifications/mark-all-read/", { method: "POST" });
+      window.dispatchEvent(new Event("ananta:notifications-updated"));
     } catch {}
   }
 
   function handleNotificationClick(n: Notification) {
-    if (!n.is_read) markRead(n);
+    if (!n.is_read && !n.requires_action) markRead(n);
     setNotifOpen(false);
     if (n.event_type === "client_order_requested" && !isClientUser) {
       router.push(n.order ? `/order-requests?highlight=${n.order}` : "/order-requests");
+      return;
+    }
+    if (n.quotation) {
+      router.push(`/quotations/${n.quotation}`);
       return;
     }
     if (n.order) {
@@ -187,9 +259,13 @@ export function Topbar() {
   }
 
   async function dismiss(n: Notification) {
+    if (!n.is_read) {
+      setServerUnreadNotifCount((prev) => (prev === null ? null : Math.max(0, prev - 1)));
+    }
     setNotifications((prev) => prev.filter((x) => x.id !== n.id));
     try {
       await apiFetch(`/api/notifications/${n.id}/dismiss/`, { method: "POST" });
+      window.dispatchEvent(new Event("ananta:notifications-updated"));
     } catch {}
   }
 
@@ -261,13 +337,24 @@ export function Topbar() {
 
             {notifOpen && (
               <div className="absolute right-0 z-30 mt-2 w-80 sm:w-96 rounded-2xl border border-border bg-surface shadow-[var(--shadow-pop)] animate-in fade-in zoom-in-95 duration-100">
-                <div className="flex items-center justify-between border-b border-border px-4 py-3">
-                  <span className="text-sm font-bold text-ink">Notifications</span>
-                  {unreadCount > 0 && (
-                    <span className="text-xs font-semibold text-primary-600 bg-primary-50 px-2 py-0.5 rounded-full">
-                      {unreadCount} unread
-                    </span>
-                  )}
+                <div className="flex items-center justify-between border-b border-border px-4 py-3 gap-2">
+                  <span className="text-sm font-bold text-ink">Notifications &amp; Inbox</span>
+                  <div className="flex items-center gap-2">
+                    {unreadNotifCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={markAllRead}
+                        className="text-[11px] font-semibold text-ink-muted hover:text-primary-600 cursor-pointer"
+                      >
+                        Mark all read
+                      </button>
+                    )}
+                    {unreadCount > 0 && (
+                      <span className="text-xs font-semibold text-primary-600 bg-primary-50 px-2 py-0.5 rounded-full">
+                        {unreadCount} unread
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <div className="max-h-96 overflow-y-auto">
                   {notifications.length === 0 ? (
@@ -277,24 +364,47 @@ export function Topbar() {
                       <div
                         key={n.id}
                         onClick={() => handleNotificationClick(n)}
-                        className={clsxNotif(n.is_read)}
+                        className={
+                          n.requires_action
+                            ? "flex cursor-pointer items-start gap-2.5 border-b border-amber-200 bg-amber-50/70 px-4 py-3 last:border-b-0 hover:bg-amber-100/60"
+                            : clsxNotif(n.is_read)
+                        }
                       >
-                        <span className={`mt-1.5 h-1.5 w-1.5 flex-none rounded-full ${n.is_read ? "bg-transparent" : "bg-primary-500"}`} />
+                        <span
+                          className={`mt-1.5 h-1.5 w-1.5 flex-none rounded-full ${
+                            n.requires_action
+                              ? "bg-amber-500"
+                              : n.is_read
+                              ? "bg-transparent"
+                              : "bg-primary-500"
+                          }`}
+                        />
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-[13px] font-semibold text-ink hover:text-primary-600 transition-colors">{n.title}</p>
+                          <div className="flex items-center gap-1.5">
+                            <p className="truncate text-[13px] font-semibold text-ink hover:text-primary-600 transition-colors">
+                              {n.title}
+                            </p>
+                            {n.requires_action && (
+                              <span className="shrink-0 rounded-full bg-amber-200/80 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-900">
+                                Action Required
+                              </span>
+                            )}
+                          </div>
                           {n.message && <p className="truncate text-xs text-ink-muted">{n.message}</p>}
                           <p className="mt-0.5 text-[11px] text-ink-faint">{timeAgo(n.created_at)}</p>
                         </div>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            dismiss(n);
-                          }}
-                          className="flex h-6 w-6 flex-none items-center justify-center rounded text-ink-faint hover:bg-surface-sunken hover:text-ink-muted cursor-pointer"
-                          aria-label="Dismiss"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
+                        {!n.requires_action && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              dismiss(n);
+                            }}
+                            className="flex h-6 w-6 flex-none items-center justify-center rounded text-ink-faint hover:bg-surface-sunken hover:text-ink-muted cursor-pointer"
+                            aria-label="Dismiss"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     ))
                   )}
@@ -304,7 +414,7 @@ export function Topbar() {
                   onClick={() => setNotifOpen(false)}
                   className="block border-t border-border px-4 py-2.5 text-center text-[13px] font-semibold text-primary-500 hover:bg-surface-sunken hover:text-primary-600"
                 >
-                  View all notifications
+                  Open Inbox &amp; All Notifications{unreadChatCount > 0 ? ` (${unreadChatCount} chat)` : ""}
                 </Link>
               </div>
             )}

@@ -16,6 +16,7 @@ REPORTS = "reports"
 USERS = "users"
 SETTINGS = "settings"
 NOTIFICATIONS = "notifications"
+MARKETING = "marketing"
 
 MODULES = {
     CLIENTS: "Clients",
@@ -29,6 +30,7 @@ MODULES = {
     USERS: "Users",
     SETTINGS: "Settings",
     NOTIFICATIONS: "Notifications",
+    MARKETING: "Marketing",
 }
 
 MODULE_CHOICES = list(MODULES.items())

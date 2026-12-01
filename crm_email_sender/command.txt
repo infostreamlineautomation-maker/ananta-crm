@@ -1,0 +1,11 @@
+# 1. Standard Dispatch (asks for confirmation before sending)
+python send_email.py --file leads.csv
+
+# 2. Automatic Dispatch (skips confirmation prompt)
+python send_email.py --file leads.csv --yes
+
+# 3. Dispatch without CC to sales (prevents receiving 195+ copies in sales inbox)
+python send_email.py --file leads.csv --no-cc --yes
+
+# Fallback if python is not in PATH in an already open terminal:
+& "C:\Users\Parth S\AppData\Local\Programs\Python\Python312\python.exe" send_email.py --file leads.csv --yes

@@ -12,6 +12,7 @@ export const MODULES = {
   USERS: "users",
   SETTINGS: "settings",
   NOTIFICATIONS: "notifications",
+  MARKETING: "marketing",
 } as const;
 
 export type ModuleKey = (typeof MODULES)[keyof typeof MODULES];
@@ -31,6 +32,7 @@ export const MODULE_LABELS: Record<ModuleKey, string> = {
   [MODULES.USERS]: "Users",
   [MODULES.SETTINGS]: "Settings",
   [MODULES.NOTIFICATIONS]: "Notifications",
+  [MODULES.MARKETING]: "Marketing",
 };
 
 export const PERMISSION_ACTIONS: PermissionAction[] = [

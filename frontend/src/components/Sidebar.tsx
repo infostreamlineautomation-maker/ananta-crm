@@ -12,6 +12,8 @@ import {
   Truck,
   FolderKanban,
   ClipboardCheck,
+  MessageSquare,
+  Mail,
   FileText,
   Calculator,
   BarChart3,
@@ -54,6 +56,7 @@ const NAV_GROUPS: { label: string | null; items: NavItem[] }[] = [
       { href: "/orders", label: "Projects", icon: FolderKanban, module: MODULES.ORDERS },
       { href: "/quotations", label: "Quotations", icon: FileText, module: MODULES.QUOTATIONS },
       { href: "/costing", label: "Costing", icon: Calculator, module: MODULES.COSTING },
+      { href: "/marketing", label: "Marketing", icon: Mail, module: MODULES.MARKETING },
     ],
   },
   {
@@ -61,6 +64,7 @@ const NAV_GROUPS: { label: string | null; items: NavItem[] }[] = [
     items: [
       { href: "/reports", label: "Reports", icon: BarChart3, module: MODULES.REPORTS },
       { href: "/order-requests", label: "Order Requests", icon: ClipboardCheck, module: MODULES.ORDERS },
+      { href: "/notifications", label: "Inbox & Alerts", icon: MessageSquare, module: MODULES.NOTIFICATIONS },
     ],
   },
   {
@@ -80,6 +84,7 @@ const CLIENT_NAV_GROUPS: { label: string | null; items: NavItem[] }[] = [
       { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, module: null },
       { href: "/quotations", label: "My Quotations", icon: FileText, module: MODULES.QUOTATIONS },
       { href: "/orders", label: "My Orders & Tracking", icon: FolderKanban, module: MODULES.ORDERS },
+      { href: "/notifications", label: "Inbox & Updates", icon: MessageSquare, module: MODULES.NOTIFICATIONS },
       { href: "/products", label: "Product Catalog", icon: Package, module: MODULES.CATALOG },
       { href: "/companies", label: "My Company Profile", icon: Building2, module: MODULES.COMPANIES },
     ],
@@ -91,8 +96,31 @@ export function Sidebar() {
   const { can, user, isClientUser } = useAuth();
   const { isCollapsed, toggleSidebar } = useSidebar();
   const [pendingRequestsCount, setPendingRequestsCount] = useState(0);
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
 
   const canViewOrders = can(MODULES.ORDERS, "view");
+  const canViewNotifications = can(MODULES.NOTIFICATIONS, "view");
+
+  useEffect(() => {
+    if (!canViewNotifications) {
+      setUnreadNotificationsCount(0);
+      return;
+    }
+    const cached = (window as Window & { __anantaUnreadCount?: number }).__anantaUnreadCount;
+    if (typeof cached === "number") {
+      setUnreadNotificationsCount(cached);
+    }
+    const onUnreadUpdate = (e: Event) => {
+      const detail = (e as CustomEvent<{ count?: number }>).detail;
+      if (typeof detail?.count === "number") {
+        setUnreadNotificationsCount(detail.count);
+      }
+    };
+    window.addEventListener("ananta:unread-count", onUnreadUpdate);
+    return () => {
+      window.removeEventListener("ananta:unread-count", onUnreadUpdate);
+    };
+  }, [canViewNotifications]);
   useEffect(() => {
     if (isClientUser || !canViewOrders) return;
     let active = true;
@@ -207,10 +235,33 @@ export function Sidebar() {
                               {pendingRequestsCount}
                             </span>
                           )}
+                          {item.href === "/notifications" && unreadNotificationsCount > 0 && (
+                            <span
+                              className="ml-auto inline-flex items-center gap-1.5"
+                              title={`${unreadNotificationsCount} unread`}
+                            >
+                              <span className="relative flex h-2 w-2">
+                                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary-400 opacity-75" />
+                                <span className="relative inline-flex rounded-full h-2 w-2 bg-primary-500" />
+                              </span>
+                              <span className="inline-flex items-center justify-center rounded-full bg-primary-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white font-mono">
+                                {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
+                              </span>
+                            </span>
+                          )}
                         </>
                       )}
                       {isCollapsed && item.href === "/order-requests" && pendingRequestsCount > 0 && (
                         <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-surface" />
+                      )}
+                      {isCollapsed && item.href === "/notifications" && unreadNotificationsCount > 0 && (
+                        <span
+                          className="absolute top-1.5 right-1.5 flex h-2.5 w-2.5"
+                          title={`${unreadNotificationsCount} unread`}
+                        >
+                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary-400 opacity-75" />
+                          <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-primary-500 ring-2 ring-surface" />
+                        </span>
                       )}
 
                       {/* Tooltip on hover when collapsed */}

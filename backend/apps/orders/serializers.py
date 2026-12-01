@@ -232,19 +232,37 @@ class OrderSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializer):
             if order.approval_status == Order.APPROVAL_PENDING:
                 Notification.objects.create(
                     organization=order.organization,
+                    audience=Notification.AUDIENCE_STAFF,
                     event_type=Notification.CLIENT_ORDER_REQUESTED,
                     title=f"Client order request {order.order_no}",
                     message=f"{order.client.client_name if order.client else 'Client'} requested a new order — awaiting Admin approval",
+                    client=order.client,
                     order=order,
                 )
             else:
                 Notification.objects.create(
                     organization=order.organization,
+                    audience=Notification.AUDIENCE_STAFF,
                     event_type=Notification.ORDER_CREATED,
                     title=f"New order {order.order_no}",
                     message=f"{order.client.client_name if order.client else 'Client'} — {order.currency_code} {order.grand_total:,.2f}",
+                    client=order.client,
                     order=order,
                 )
+                if order.client:
+                    Notification.objects.create(
+                        organization=order.organization,
+                        audience=Notification.AUDIENCE_CLIENT,
+                        event_type=Notification.ORDER_CREATED,
+                        title=f"New Order Confirmed — {order.order_no}",
+                        message=(
+                            f"Order placed ({order.currency_code} {order.grand_total:,.2f}). Reply in Inbox if you have any notes."
+                            if (order.grand_total or 0) > 0
+                            else "Your order has been booked. Reply in Inbox if you have any instructions."
+                        ),
+                        client=order.client,
+                        order=order,
+                    )
         except Exception:
             pass
         return order

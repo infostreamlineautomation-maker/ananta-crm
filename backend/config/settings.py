@@ -38,6 +38,7 @@ INSTALLED_APPS = [
     "apps.quotations",
     "apps.costing",
     "apps.notifications",
+    "apps.marketing",
     "apps.reports",
 ]
 

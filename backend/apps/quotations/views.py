@@ -149,6 +149,21 @@ class QuotationViewSet(SoftDeleteModuleViewSet):
             return
 
         try:
+            if prev_status != Quotation.SENT and quote.status == Quotation.SENT and quote.client:
+                from apps.notifications.models import Notification
+                Notification.objects.create(
+                    organization=org,
+                    audience=Notification.AUDIENCE_CLIENT,
+                    event_type=Notification.QUOTATION_SENT,
+                    title=f"Quotation {quote.quotation_no} Ready for Review",
+                    message=f"{quote.subject or 'New quotation'} — {quote.currency_code} {quote.subtotal:,.2f}. Review & approve in My Quotations or reply in Inbox.",
+                    client=quote.client,
+                    quotation=quote,
+                )
+        except Exception:
+            pass
+
+        try:
             if org.notify_on_quote_accepted and prev_status != "accepted" and quote.status == "accepted":
                 from apps.organizations.mailer import send_admin_alert
                 action_url = f"{self.request.scheme}://{self.request.get_host()}/quotations/{quote.id}"
@@ -579,9 +594,12 @@ class QuotationViewSet(SoftDeleteModuleViewSet):
             client_name = quotation.client.client_name if quotation.client else (quotation.to_name or "Client")
             Notification.objects.create(
                 organization=quotation.organization,
-                event_type=Notification.ORDER_CREATED,
+                audience=Notification.AUDIENCE_STAFF,
+                event_type=Notification.QUOTATION_ACCEPTED,
                 title=f"Quotation {quotation.quotation_no} APPROVED",
                 message=f"{client_name} approved quotation {quotation.quotation_no} ({quotation.currency_code} {quotation.subtotal:,.2f}). Ready for order conversion.",
+                client=quotation.client,
+                quotation=quotation,
             )
         except Exception:
             pass
@@ -608,9 +626,12 @@ class QuotationViewSet(SoftDeleteModuleViewSet):
             client_name = quotation.client.client_name if quotation.client else (quotation.to_name or "Client")
             Notification.objects.create(
                 organization=quotation.organization,
-                event_type=Notification.ORDER_CREATED,
+                audience=Notification.AUDIENCE_STAFF,
+                event_type=Notification.QUOTATION_REVISION,
                 title=f"Revision Requested: {quotation.quotation_no}",
                 message=f"{client_name} requested changes on {quotation.quotation_no}: {revision_notes or 'Review specs'}",
+                client=quotation.client,
+                quotation=quotation,
             )
         except Exception:
             pass
@@ -628,6 +649,20 @@ class QuotationViewSet(SoftDeleteModuleViewSet):
             quotation.client_feedback = f"Declined by client: {reason}"
         quotation.save(update_fields=["status", "client_feedback", "updated_at"])
         self._log("update", quotation)
+        try:
+            from apps.notifications.models import Notification
+            client_name = quotation.client.client_name if quotation.client else (quotation.to_name or "Client")
+            Notification.objects.create(
+                organization=quotation.organization,
+                audience=Notification.AUDIENCE_STAFF,
+                event_type=Notification.QUOTATION_REJECTED,
+                title=f"Quotation {quotation.quotation_no} Declined",
+                message=f"{client_name} declined {quotation.quotation_no}: {reason or 'No reason given'}",
+                client=quotation.client,
+                quotation=quotation,
+            )
+        except Exception:
+            pass
         serializer = self.get_serializer(quotation)
         return Response(serializer.data)
 
