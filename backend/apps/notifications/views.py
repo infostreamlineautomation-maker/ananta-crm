@@ -7,6 +7,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 
+from apps.accounts.models import User, UserType
 from apps.accounts.permissions import has_permission
 from apps.clients.models import Client
 from apps.core.modules import ADD, EDIT, NOTIFICATIONS, VIEW
@@ -274,25 +275,43 @@ class NotificationViewSet(ModuleViewSet):
             "pending_approvals": 0,
         })
 
-        # 2. Client threads (O(1) bounded queries — never scans full message/notification tables)
-        latest_msg_sub = (
-            InboxMessage.objects.filter(
-                organization=org, channel=InboxMessage.CHANNEL_CLIENT, client_id=OuterRef("pk")
+        # 2. Client threads: ONLY clients with active Client Portal access (+ Team Chat above)
+        portal_client_ids = list(
+            User.objects.filter(
+                is_active=True,
+                linked_client__isnull=False,
+                linked_client__organization=org,
+                linked_client__is_deleted=False,
             )
-            .order_by("-created_at", "-id")
-            .values("id")[:1]
+            .filter(
+                Q(user_type=UserType.PORTAL_USER)
+                | Q(role__name__iexact="client")
+                | Q(role__name__iexact="customer")
+            )
+            .values_list("linked_client_id", flat=True)
+            .distinct()
         )
-        latest_notif_sub = (
-            Notification.objects.filter(organization=org, client_id=OuterRef("pk"))
-            .order_by("-created_at", "-id")
-            .values("id")[:1]
-        )
-        clients = list(
-            Client.objects.filter(organization=org, is_deleted=False)
-            .select_related("company")
-            .annotate(last_msg_id=Subquery(latest_msg_sub), last_notif_id=Subquery(latest_notif_sub))
-            .order_by("client_name")
-        )
+
+        clients = []
+        if portal_client_ids:
+            latest_msg_sub = (
+                InboxMessage.objects.filter(
+                    organization=org, channel=InboxMessage.CHANNEL_CLIENT, client_id=OuterRef("pk")
+                )
+                .order_by("-created_at", "-id")
+                .values("id")[:1]
+            )
+            latest_notif_sub = (
+                Notification.objects.filter(organization=org, client_id=OuterRef("pk"))
+                .order_by("-created_at", "-id")
+                .values("id")[:1]
+            )
+            clients = list(
+                Client.objects.filter(id__in=portal_client_ids, organization=org, is_deleted=False)
+                .select_related("company")
+                .annotate(last_msg_id=Subquery(latest_msg_sub), last_notif_id=Subquery(latest_notif_sub))
+                .order_by("client_name")
+            )
 
         msg_ids = [c.last_msg_id for c in clients if c.last_msg_id]
         latest_msgs = {
@@ -306,12 +325,20 @@ class NotificationViewSet(ModuleViewSet):
             for n in Notification.objects.filter(id__in=notif_ids)
         } if notif_ids else {}
 
-        pending_counts = {
-            r["client_id"]: r["cnt"]
-            for r in Order.objects.filter(organization=org, approval_status=Order.APPROVAL_PENDING)
-            .values("client_id")
-            .annotate(cnt=Count("id"))
-        }
+        pending_counts = (
+            {
+                r["client_id"]: r["cnt"]
+                for r in Order.objects.filter(
+                    organization=org,
+                    client_id__in=portal_client_ids,
+                    approval_status=Order.APPROVAL_PENDING,
+                )
+                .values("client_id")
+                .annotate(cnt=Count("id"))
+            }
+            if portal_client_ids
+            else {}
+        )
 
         # Grouped incoming unread count per client using cursors (bounded to clients with recent messages)
         unread_msg_counts = {}
