@@ -120,6 +120,11 @@ def _notify_on_order_change(sender, instance, created, **kwargs):
                 client=instance.client,
                 order=instance,
             )
+            try:
+                from apps.marketing.automations import enqueue_crm_event_rules
+                enqueue_crm_event_rules("order_ready", instance.organization_id, "order", instance.id)
+            except Exception:
+                pass
         elif instance.delivery_status == Order.DELIVERED:
             Notification.objects.create(
                 organization=instance.organization,
@@ -130,6 +135,11 @@ def _notify_on_order_change(sender, instance, created, **kwargs):
                 client=instance.client,
                 order=instance,
             )
+            try:
+                from apps.marketing.automations import enqueue_crm_event_rules
+                enqueue_crm_event_rules("order_delivered", instance.organization_id, "order", instance.id)
+            except Exception:
+                pass
         elif instance.delivery_status == Order.PENDING:
             Notification.objects.create(
                 organization=instance.organization,

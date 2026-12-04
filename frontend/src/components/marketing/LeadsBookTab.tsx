@@ -88,6 +88,7 @@ export function LeadsBookTab({
   // Filters
   const [listFilter, setListFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [engagementFilter, setEngagementFilter] = useState("");
   const [search, setSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
 
@@ -147,6 +148,7 @@ export function LeadsBookTab({
       params.set("page_size", "50");
       if (listFilter) params.set("list_name", listFilter);
       if (statusFilter) params.set("send_status", statusFilter);
+      if (engagementFilter) params.set("engagement", engagementFilter);
       if (search.trim()) params.set("search", search.trim());
 
       const res = await apiFetch<Paginated<MarketingLeadItem>>(
@@ -159,7 +161,7 @@ export function LeadsBookTab({
     } finally {
       setLoading(false);
     }
-  }, [page, listFilter, statusFilter, search, toast]);
+  }, [page, listFilter, statusFilter, engagementFilter, search, toast]);
 
   useEffect(() => {
     loadLeads();
@@ -555,6 +557,20 @@ export function LeadsBookTab({
             <option value="sent">Previously Sent</option>
             <option value="failed">Failed Last Time</option>
           </select>
+          <select
+            value={engagementFilter}
+            onChange={(e) => {
+              setEngagementFilter(e.target.value);
+              setPage(1);
+              setSelectedIds([]);
+            }}
+            className="h-8 rounded-lg border border-border bg-white px-2.5 text-xs font-semibold text-ink"
+          >
+            <option value="">All Engagement</option>
+            <option value="hot">Hot (Clicked)</option>
+            <option value="warm">Warm (Opened)</option>
+            <option value="cold">Cold (No Activity)</option>
+          </select>
           {canDelete && selectedIds.length > 0 && (
             <Button type="button" variant="secondary" size="sm" onClick={handleBulkDelete}>
               <Trash2 className="h-3.5 w-3.5 text-rose-600" /> Delete ({selectedIds.length})
@@ -609,6 +625,7 @@ export function LeadsBookTab({
                     <th className="px-3 py-2.5">Company / Location</th>
                     <th className="px-3 py-2.5">Phone</th>
                     <th className="px-3 py-2.5">List / Tags</th>
+                    <th className="px-3 py-2.5">Engagement</th>
                     <th className="px-3 py-2.5">Send History</th>
                     <th className="px-3 py-2.5 text-right">Actions</th>
                   </tr>
@@ -652,6 +669,27 @@ export function LeadsBookTab({
                           {lead.tags && (
                             <p className="mt-0.5 text-[10.5px] text-ink-faint">{lead.tags}</p>
                           )}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          {(() => {
+                            const score = lead.engagement_score || ((lead.total_clicks || 0) > 0 ? "hot" : (lead.total_opens || 0) > 0 ? "warm" : "cold");
+                            const badge =
+                              score === "hot"
+                                ? "bg-rose-50 text-rose-700 border-rose-200"
+                                : score === "warm"
+                                  ? "bg-amber-50 text-amber-800 border-amber-200"
+                                  : "bg-slate-100 text-slate-600 border-slate-200";
+                            return (
+                              <div>
+                                <span className={clsx("inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-bold uppercase", badge)}>
+                                  {score === "hot" ? "Hot" : score === "warm" ? "Warm" : "Cold"}
+                                </span>
+                                <p className="mt-0.5 text-[10.5px] text-ink-faint">
+                                  {lead.total_opens || 0} opens · {lead.total_clicks || 0} clicks
+                                </p>
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="px-3 py-2.5">
                           {lead.emails_sent_count > 0 ? (

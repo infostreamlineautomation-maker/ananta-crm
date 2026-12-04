@@ -63,6 +63,25 @@ class Organization(models.Model):
     whatsapp_quote_template = models.TextField(blank=True, help_text="Custom default template for quotations")
     whatsapp_payment_template = models.TextField(blank=True, help_text="Custom default template for payment reminders")
 
+    # Automated WhatsApp API & CRM Auto-Reply Configuration
+    WHATSAPP_MANUAL, WHATSAPP_META_CLOUD, WHATSAPP_WEBHOOK = "manual_web", "meta_cloud", "custom_webhook"
+    WHATSAPP_PROVIDER_CHOICES = [
+        (WHATSAPP_MANUAL, "Manual 1-Click Web Launcher"),
+        (WHATSAPP_META_CLOUD, "Meta WhatsApp Cloud API"),
+        (WHATSAPP_WEBHOOK, "Custom Gateway Webhook (WATI / Twilio / Interakt)"),
+    ]
+    whatsapp_provider = models.CharField(max_length=25, choices=WHATSAPP_PROVIDER_CHOICES, default=WHATSAPP_MANUAL)
+    whatsapp_phone_number_id = models.CharField(max_length=80, blank=True)
+    whatsapp_waba_id = models.CharField(max_length=80, blank=True)
+    whatsapp_access_token = models.TextField(blank=True)
+    whatsapp_webhook_verify_token = models.CharField(max_length=120, blank=True)
+    whatsapp_custom_endpoint = models.URLField(blank=True)
+    whatsapp_custom_api_key = models.CharField(max_length=255, blank=True)
+
+    automation_enabled = models.BooleanField(default=True, help_text="Master toggle for CRM auto-replies & scheduled reminders")
+    automation_business_hours_start = models.CharField(max_length=5, default="09:30", help_text="HH:MM 24h local time")
+    automation_business_hours_end = models.CharField(max_length=5, default="19:30", help_text="HH:MM 24h local time")
+
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

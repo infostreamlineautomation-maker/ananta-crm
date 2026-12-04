@@ -1,15 +1,19 @@
 import csv
 import io
+import json
 import logging
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Count, Q
 from django.http import HttpResponse
 from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
 from rest_framework import status
-from rest_framework.decorators import action
+from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -17,20 +21,37 @@ from apps.accounts.permissions import get_effective_permissions_dict, has_permis
 from apps.clients.models import Client, ClientGroup
 from apps.core.modules import ADD, DELETE, EDIT, EXPORT, MARKETING, SUBMIT, VIEW
 from apps.core.viewsets import ModuleViewSet
+from apps.organizations.models import Organization
 
+from .automations import (
+    STARTER_RULE_PRESETS,
+    dispatch_whatsapp_message,
+    find_matching_targets,
+    handle_inbound_whatsapp_webhook,
+    run_due_automations,
+)
+from .dashboard_service import build_marketing_dashboard
 from .models import (
+    AutomationExecutionLog,
+    AutomationRule,
     CampaignRecipient,
+    CampaignTrackedLink,
     EmailTemplate,
+    EmailTrackingEvent,
     MarketingCampaign,
     MarketingLead,
     MarketingSuppression,
     remove_template_from_disk,
 )
 from .serializers import (
+    AutomationExecutionLogSerializer,
+    AutomationRuleSerializer,
     CampaignRecipientSerializer,
+    CampaignTrackedLinkSerializer,
     EmailTemplateDetailSerializer,
     EmailTemplateListSerializer,
     EmailTemplateWriteSerializer,
+    EmailTrackingEventSerializer,
     MarketingCampaignSerializer,
     MarketingLeadSerializer,
     MarketingSuppressionSerializer,
@@ -46,6 +67,7 @@ from .services import (
     parse_leads_with_mapping,
     parse_recipients_from_text,
     parse_recipients_from_upload,
+    resolve_tracking_base_url,
     send_single_lead_email,
     send_single_test_email,
     test_smtp_dry_run,
@@ -479,6 +501,10 @@ class MarketingCampaignViewSet(ModuleViewSet):
 
         attach_file = request.FILES.get("attachment")
         attach_name = attach_file.name if attach_file else ""
+        track_opens = str(request.data.get("track_opens", "true")).lower() in ("true", "1", "yes")
+        track_clicks = str(request.data.get("track_clicks", "true")).lower() in ("true", "1", "yes")
+        include_unsubscribe = str(request.data.get("include_unsubscribe", "true")).lower() in ("true", "1", "yes")
+        tracking_base = resolve_tracking_base_url(request=request)
 
         with transaction.atomic():
             campaign = MarketingCampaign.objects.create(
@@ -492,6 +518,10 @@ class MarketingCampaignViewSet(ModuleViewSet):
                 bcc_emails=bcc_emails,
                 disable_cc=disable_cc,
                 delay_seconds=delay_seconds,
+                track_opens=track_opens,
+                track_clicks=track_clicks,
+                include_unsubscribe=include_unsubscribe,
+                tracking_base_url=tracking_base,
                 status=MarketingCampaign.STATUS_SENDING if launch_now else MarketingCampaign.STATUS_DRAFT,
                 total_recipients=len(final_recipients),
                 attachment_file=attach_file,
@@ -617,6 +647,35 @@ class MarketingCampaignViewSet(ModuleViewSet):
         resp["Content-Disposition"] = f'attachment; filename="campaign_{camp.id}_delivery.csv"'
         return resp
 
+    @action(detail=True, methods=["get"])
+    def analytics(self, request, pk=None):
+        camp = self.get_object()
+        links = CampaignTrackedLink.objects.filter(campaign=camp).order_by("-total_clicks", "id")
+        top_engaged = (
+            camp.recipients.filter(Q(opened_count__gt=0) | Q(clicked_count__gt=0) | Q(unsubscribed_at__isnull=False))
+            .select_related("client")
+            .order_by("-clicked_count", "-opened_count", "-last_clicked_at", "-last_opened_at")[:60]
+        )
+        recent_events = (
+            EmailTrackingEvent.objects.filter(campaign=camp)
+            .select_related("recipient", "tracked_link")
+            .order_by("-created_at")[:50]
+        )
+        device_breakdown = list(
+            EmailTrackingEvent.objects.filter(campaign=camp)
+            .values("device_type")
+            .annotate(count=Count("id"))
+        )
+        return Response(
+            {
+                "campaign": MarketingCampaignSerializer(camp).data,
+                "tracked_links": CampaignTrackedLinkSerializer(links, many=True).data,
+                "top_engaged_recipients": CampaignRecipientSerializer(top_engaged, many=True).data,
+                "recent_events": EmailTrackingEventSerializer(recent_events, many=True).data,
+                "device_breakdown": device_breakdown,
+            }
+        )
+
 
 class MarketingSuppressionViewSet(ModuleViewSet):
     module_name = MARKETING
@@ -670,6 +729,9 @@ class MarketingLeadViewSet(ModuleViewSet):
             qs = qs.filter(emails_sent_count=0)
         elif send_status in ("sent", "failed"):
             qs = qs.filter(last_send_status=send_status)
+        engagement = (params.get("engagement") or "").strip()
+        if engagement in ("hot", "warm", "cold"):
+            qs = qs.filter(engagement_score=engagement)
         return qs
 
     def create(self, request, *args, **kwargs):
@@ -963,6 +1025,7 @@ class MarketingLeadViewSet(ModuleViewSet):
                 cc_emails=cc_emails,
                 attachment_name=attach_name,
                 attachment_bytes=attach_bytes,
+                tracking_base_url=resolve_tracking_base_url(request=request),
             )
             if not ok:
                 return Response({"detail": f"Failed to send email: {msg_txt}", "campaign_id": camp.id}, status=400)
@@ -977,3 +1040,183 @@ class MarketingLeadViewSet(ModuleViewSet):
             )
         except Exception as exc:
             return Response({"detail": str(exc)}, status=400)
+
+
+class AutomationRuleViewSet(ModuleViewSet):
+    """Manage CRM-wide & Marketing Auto-Replies, Reminders, and WhatsApp Queue."""
+
+    module_name = MARKETING
+    queryset = AutomationRule.objects.select_related("organization", "email_template").all()
+    serializer_class = AutomationRuleSerializer
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        _deny_portal_client(request.user)
+
+    @action(detail=False, methods=["get"], url_path="starter-presets")
+    def starter_presets(self, request):
+        existing_triggers = set(
+            AutomationRule.objects.filter(organization=request.organization).values_list("trigger_type", flat=True)
+        )
+        return Response({
+            "presets": [
+                {**p, "already_added": p["trigger_type"] in existing_triggers}
+                for p in STARTER_RULE_PRESETS
+            ]
+        })
+
+    @action(detail=False, methods=["post"], url_path="activate-preset")
+    def activate_preset(self, request):
+        if not (request.user.is_superuser or has_permission(request.user, MARKETING, ADD)):
+            raise PermissionDenied("Add permission on Marketing is required.")
+        key = (request.data.get("key") or "").strip()
+        preset = next((p for p in STARTER_RULE_PRESETS if p["key"] == key), None)
+        if not preset:
+            return Response({"detail": "Unknown preset key."}, status=400)
+
+        rule = AutomationRule.objects.create(
+            organization=request.organization,
+            name=preset["name"],
+            description=preset["description"],
+            is_active=True,
+            trigger_type=preset["trigger_type"],
+            send_email=preset["send_email"],
+            send_whatsapp=preset["send_whatsapp"],
+            send_portal_inbox=preset["send_portal_inbox"],
+            notify_admin=preset["notify_admin"],
+            email_subject=preset["email_subject"],
+            email_body=preset["email_body"],
+            whatsapp_message=preset["whatsapp_message"],
+            conditions=preset["conditions"],
+            created_by=request.user,
+            updated_by=request.user,
+        )
+        return Response(AutomationRuleSerializer(rule).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["get"], url_path="preview-matches")
+    def preview_matches(self, request, pk=None):
+        rule = self.get_object()
+        targets = find_matching_targets(rule)
+        return Response({
+            "count": len(targets),
+            "matches": [
+                {
+                    "target_type": t["target_type"],
+                    "target_id": t["target_id"],
+                    "label": t["label"],
+                    "email": t["email"],
+                    "phone": t["phone"],
+                }
+                for t in targets[:100]
+            ],
+        })
+
+    @action(detail=False, methods=["post"], url_path="run-now")
+    def run_now(self, request):
+        if not (request.user.is_superuser or has_permission(request.user, MARKETING, SUBMIT)):
+            raise PermissionDenied("Submit permission on Marketing is required to trigger automations.")
+        rule_id = request.data.get("rule_id")
+        dry_run = str(request.data.get("dry_run", "false")).lower() in ("true", "1", "yes")
+        summary = run_due_automations(
+            org_id=request.organization.id,
+            rule_id=int(rule_id) if str(rule_id or "").isdigit() else None,
+            dry_run=dry_run,
+        )
+        return Response(summary)
+
+    @action(detail=False, methods=["get"])
+    def logs(self, request):
+        qs = AutomationExecutionLog.objects.filter(organization=request.organization).select_related("rule")
+        st = (request.query_params.get("status") or "").strip()
+        if st:
+            qs = qs.filter(status=st)
+        ch = (request.query_params.get("channel") or "").strip()
+        if ch:
+            qs = qs.filter(channel=ch)
+        return Response(AutomationExecutionLogSerializer(qs[:120], many=True).data)
+
+    @action(detail=False, methods=["post"], url_path="mark-manual-sent")
+    def mark_manual_sent(self, request):
+        log_id = request.data.get("log_id")
+        row = AutomationExecutionLog.objects.filter(id=log_id, organization=request.organization).first()
+        if not row:
+            return Response({"detail": "Log entry not found."}, status=404)
+        row.status = AutomationExecutionLog.STATUS_SENT
+        row.save(update_fields=["status"])
+        return Response(AutomationExecutionLogSerializer(row).data)
+
+    @action(detail=False, methods=["post"], url_path="test-whatsapp")
+    def test_whatsapp(self, request):
+        if not (request.user.is_superuser or has_permission(request.user, MARKETING, SUBMIT)):
+            raise PermissionDenied("Submit permission required.")
+        org = request.organization
+        phone = (request.data.get("phone") or "").strip()
+        message = (request.data.get("message") or f"Hello from {org.name} CRM Automated WhatsApp!").strip()
+        st, prov_id, launch_url, err = dispatch_whatsapp_message(
+            org=org, phone=phone, message_text=message, user=request.user
+        )
+        return Response({
+            "status": st,
+            "provider_message_id": prov_id,
+            "whatsapp_launch_url": launch_url,
+            "error": err,
+        })
+
+
+@csrf_exempt
+@api_view(["GET", "POST"])
+@permission_classes([AllowAny])
+def whatsapp_webhook_view(request, org_slug: str):
+    """Meta WhatsApp Cloud API verification (GET) & inbound auto-responder webhook (POST)."""
+    org = Organization.objects.filter(slug=org_slug).first()
+    if not org:
+        return HttpResponse("Organization not found.", status=404)
+
+    if request.method == "GET":
+        mode = request.GET.get("hub.mode")
+        token = request.GET.get("hub.verify_token")
+        challenge = request.GET.get("hub.challenge", "")
+        expected = (org.whatsapp_webhook_verify_token or "").strip()
+        if mode == "subscribe" and expected and token == expected:
+            return HttpResponse(challenge, content_type="text/plain")
+        return HttpResponse("Verification failed.", status=403)
+
+    try:
+        payload = request.data if isinstance(request.data, dict) else json.loads(request.body or "{}")
+    except Exception:
+        payload = {}
+    result = handle_inbound_whatsapp_webhook(org, payload)
+    return Response(result)
+
+
+@csrf_exempt
+@api_view(["POST", "GET"])
+@permission_classes([AllowAny])
+def cron_tick_view(request):
+    """Optional token-authenticated endpoint for external cron schedulers (zero Gunicorn worker lag)."""
+    expected = (getattr(settings, "MARKETING_CRON_SECRET", "") or "").strip()
+    supplied = (request.GET.get("token") or request.headers.get("X-Cron-Token") or "").strip()
+    if not expected or supplied != expected:
+        return Response({"detail": "Invalid cron token."}, status=403)
+    summary = run_due_automations()
+    return Response(summary)
+
+
+class MarketingDashboardView(APIView):
+    """Aggregated, single-request KPI & analytics payload for the Marketing section dashboard."""
+
+    def get(self, request):
+        _deny_portal_client(request.user)
+        if not has_permission(request.user, MARKETING, VIEW):
+            raise PermissionDenied("You do not have permission to view Marketing.")
+
+        org = getattr(request, "organization", None)
+        if not org:
+            return Response({"detail": "No active organization."}, status=400)
+
+        payload = build_marketing_dashboard(
+            org,
+            date_from_str=request.query_params.get("date_from"),
+            date_to_str=request.query_params.get("date_to"),
+        )
+        return Response(payload)

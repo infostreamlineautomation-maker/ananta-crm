@@ -6,12 +6,14 @@ import clsx from "clsx";
 import {
   AlertTriangle,
   Ban,
+  BarChart3,
   CheckCircle2,
   Download,
   Eye,
   FileCode2,
   FileSpreadsheet,
   History,
+  LayoutDashboard,
   Loader2,
   Mail,
   Monitor,
@@ -30,12 +32,14 @@ import {
   Upload,
   Users,
   X,
+  Zap,
 } from "lucide-react";
 import { apiFetch, ApiError, getApiBaseUrl, Paginated } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { useOrganization } from "@/lib/organization-context";
 import { MODULES } from "@/lib/modules";
 import {
+  CampaignAnalyticsResponse,
   CampaignRecipientItem,
   MarketingCampaign,
   MarketingLeadItem,
@@ -47,8 +51,10 @@ import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
 import { LeadsBookTab } from "@/components/marketing/LeadsBookTab";
+import { AutomationsTab } from "@/components/marketing/AutomationsTab";
+import { MarketingDashboardTab } from "@/components/marketing/MarketingDashboardTab";
 
-type TabKey = "send" | "leads" | "templates" | "campaigns" | "suppressions";
+type TabKey = "dashboard" | "send" | "leads" | "templates" | "campaigns" | "automations" | "suppressions";
 
 const CAMPAIGN_BADGES: Record<string, string> = {
   draft: "bg-slate-100 text-slate-700 border-slate-200",
@@ -64,7 +70,7 @@ export default function MarketingPage() {
   const { user, can, isClientUser } = useAuth();
   const { activeOrganization } = useOrganization();
 
-  const [tab, setTab] = useState<TabKey>("send");
+  const [tab, setTab] = useState<TabKey>("dashboard");
   const [workspace, setWorkspace] = useState<MarketingWorkspace | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -82,6 +88,9 @@ export default function MarketingPage() {
   const [bccEmails, setBccEmails] = useState("");
   const [disableCc, setDisableCc] = useState(true);
   const [delaySeconds, setDelaySeconds] = useState("2.0");
+  const [trackOpens, setTrackOpens] = useState(true);
+  const [trackClicks, setTrackClicks] = useState(true);
+  const [includeUnsubscribe, setIncludeUnsubscribe] = useState(true);
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
 
   // Recipients builder
@@ -130,6 +139,11 @@ export default function MarketingPage() {
   const [logCampaign, setLogCampaign] = useState<MarketingCampaign | null>(null);
   const [logRecipients, setLogRecipients] = useState<CampaignRecipientItem[]>([]);
   const [logLoading, setLogLoading] = useState(false);
+
+  // Campaign Analytics modal
+  const [analyticsCampaign, setAnalyticsCampaign] = useState<MarketingCampaign | null>(null);
+  const [analyticsData, setAnalyticsData] = useState<CampaignAnalyticsResponse | null>(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
 
   // Selected contacts inspector modal (Eye button) + manual exclusions
   const [recipientsModalOpen, setRecipientsModalOpen] = useState(false);
@@ -606,6 +620,9 @@ export default function MarketingPage() {
       if (bccEmails.trim()) fd.append("bcc_emails", bccEmails.trim());
       fd.append("disable_cc", String(disableCc));
       fd.append("delay_seconds", delaySeconds || "2.0");
+      fd.append("track_opens", String(trackOpens));
+      fd.append("track_clicks", String(trackClicks));
+      fd.append("include_unsubscribe", String(includeUnsubscribe));
       fd.append("launch_now", String(launchNow));
       if (leadTargetMode === "selected" && selectedBookLeads.length > 0) {
         fd.append("lead_ids", JSON.stringify(selectedBookLeads.map((l) => l.id)));
@@ -675,6 +692,22 @@ export default function MarketingPage() {
       setLogRecipients([]);
     } finally {
       setLogLoading(false);
+    }
+  }
+
+  async function openCampaignAnalytics(camp: MarketingCampaign) {
+    setAnalyticsCampaign(camp);
+    setAnalyticsData(null);
+    setAnalyticsLoading(true);
+    try {
+      const res = await apiFetch<CampaignAnalyticsResponse>(
+        `/api/marketing/campaigns/${camp.id}/analytics/`
+      );
+      setAnalyticsData(res);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not load campaign analytics.");
+    } finally {
+      setAnalyticsLoading(false);
     }
   }
 
@@ -836,6 +869,7 @@ export default function MarketingPage() {
         <div className="inline-flex rounded-xl border border-border bg-white p-1 shadow-2xs flex-wrap">
           {(
             [
+              { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
               { id: "send", label: "Send Campaign", icon: Send },
               {
                 id: "leads",
@@ -844,6 +878,7 @@ export default function MarketingPage() {
               },
               { id: "templates", label: `Templates (${workspace.templates.length})`, icon: FileCode2 },
               { id: "campaigns", label: `Campaigns & Logs (${campaigns.length})`, icon: History },
+              { id: "automations", label: "Auto-Replies", icon: Zap },
               { id: "suppressions", label: `Opt-Out List (${suppressions.length})`, icon: Ban },
             ] as const
           ).map((item) => {
@@ -878,6 +913,15 @@ export default function MarketingPage() {
           <RefreshCw className="h-3.5 w-3.5" /> Refresh
         </Button>
       </div>
+
+      {/* TAB 0: MARKETING EXECUTIVE DASHBOARD */}
+      {tab === "dashboard" && (
+        <MarketingDashboardTab
+          orgName={orgName}
+          onNavigateTab={setTab}
+          onOpenCampaignAnalytics={openCampaignAnalytics}
+        />
+      )}
 
       {/* TAB 1: SEND CAMPAIGN (OR EMPTY TEMPLATE PROMPT FOR ANANTA) */}
       {tab === "send" && (
@@ -1110,6 +1154,38 @@ export default function MarketingPage() {
                         Choose File
                       </Button>
                     </div>
+                  </div>
+
+                  {/* Email Tracking Options */}
+                  <div className="rounded-lg border border-border bg-surface-sunken/30 px-3 py-2.5 flex flex-wrap items-center gap-4 text-xs">
+                    <span className="font-bold text-ink">Tracking:</span>
+                    <label className="flex items-center gap-1.5 cursor-pointer font-semibold text-ink">
+                      <input
+                        type="checkbox"
+                        checked={trackOpens}
+                        onChange={(e) => setTrackOpens(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[var(--color-primary-500)]"
+                      />
+                      Track Opens (1x1 Pixel)
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer font-semibold text-ink">
+                      <input
+                        type="checkbox"
+                        checked={trackClicks}
+                        onChange={(e) => setTrackClicks(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[var(--color-primary-500)]"
+                      />
+                      Track Link Clicks
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer font-semibold text-ink">
+                      <input
+                        type="checkbox"
+                        checked={includeUnsubscribe}
+                        onChange={(e) => setIncludeUnsubscribe(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[var(--color-primary-500)]"
+                      />
+                      Include Unsubscribe Link
+                    </label>
                   </div>
                 </Card>
 
@@ -1682,6 +1758,7 @@ export default function MarketingPage() {
                     <th className="px-4 py-3">Template</th>
                     <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3">Progress</th>
+                    <th className="px-4 py-3">Engagement</th>
                     <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
@@ -1724,6 +1801,16 @@ export default function MarketingPage() {
                             />
                           </div>
                         </td>
+                        <td className="px-4 py-3 text-[11px]">
+                          <div className="flex flex-col gap-0.5">
+                            <span className="font-semibold text-ink">
+                              Opens: {camp.open_rate ?? 0}% ({camp.unique_opens_count ?? 0})
+                            </span>
+                            <span className="text-ink-muted">
+                              Clicks: {camp.click_rate ?? 0}% ({camp.unique_clicks_count ?? 0})
+                            </span>
+                          </div>
+                        </td>
                         <td className="px-4 py-3 text-right">
                           <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
                             {canSubmit && (camp.status === "draft" || camp.status === "paused") && (
@@ -1756,6 +1843,14 @@ export default function MarketingPage() {
                                 <RotateCcw className="h-3 w-3" /> Retry Failed
                               </Button>
                             )}
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => openCampaignAnalytics(camp)}
+                            >
+                              <BarChart3 className="h-3 w-3 text-primary-600" /> Analytics
+                            </Button>
                             <Button
                               type="button"
                               variant="secondary"
@@ -1846,6 +1941,18 @@ export default function MarketingPage() {
             )}
           </Card>
         </div>
+      )}
+
+      {/* TAB 5: CRM AUTO-REPLIES & FOLLOW-UPS */}
+      {tab === "automations" && (
+        <AutomationsTab
+          orgName={orgName}
+          templates={workspace.templates}
+          canAdd={canAdd}
+          canEdit={canEdit}
+          canDelete={canDelete}
+          canSubmit={canSubmit}
+        />
       )}
 
       {/* MODAL: UPLOAD / EDIT HTML TEMPLATE */}
@@ -2221,6 +2328,172 @@ export default function MarketingPage() {
               <Button type="button" variant="primary" size="sm" onClick={() => setRecipientsModalOpen(false)}>
                 Done
               </Button>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* MODAL: CAMPAIGN ANALYTICS */}
+      {analyticsCampaign && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+          <Card className="w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden p-0 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-border px-5 py-3.5 bg-white">
+              <div>
+                <h3 className="text-sm font-extrabold text-ink flex items-center gap-2">
+                  <BarChart3 className="h-4 w-4 text-primary-500" />
+                  Campaign Analytics: {analyticsCampaign.name}
+                </h3>
+                <p className="text-xs text-ink-muted">{analyticsCampaign.subject}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAnalyticsCampaign(null)}
+                className="text-ink-faint hover:text-ink"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 flex flex-col gap-5 bg-surface-sunken/30">
+              {analyticsLoading || !analyticsData ? (
+                <div className="p-12 text-center text-xs text-ink-muted">
+                  <Loader2 className="mx-auto mb-2 h-6 w-6 animate-spin text-primary-500" />
+                  Loading tracking analytics...
+                </div>
+              ) : (
+                <>
+                  {/* KPI Cards */}
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                    <div className="rounded-xl border border-border bg-white p-3">
+                      <p className="text-[10.5px] font-bold uppercase text-ink-faint">Sent</p>
+                      <p className="text-lg font-extrabold text-ink mt-0.5">
+                        {analyticsData.campaign.sent_count}
+                        <span className="text-xs font-normal text-ink-faint"> / {analyticsData.campaign.total_recipients}</span>
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-border bg-white p-3">
+                      <p className="text-[10.5px] font-bold uppercase text-ink-faint">Open Rate</p>
+                      <p className="text-lg font-extrabold text-emerald-700 mt-0.5">
+                        {analyticsData.campaign.open_rate ?? 0}%
+                      </p>
+                      <p className="text-[10.5px] text-ink-muted">
+                        {analyticsData.campaign.unique_opens_count ?? 0} unique / {analyticsData.campaign.total_opens_count ?? 0} total
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-border bg-white p-3">
+                      <p className="text-[10.5px] font-bold uppercase text-ink-faint">Click Rate</p>
+                      <p className="text-lg font-extrabold text-primary-600 mt-0.5">
+                        {analyticsData.campaign.click_rate ?? 0}%
+                      </p>
+                      <p className="text-[10.5px] text-ink-muted">
+                        {analyticsData.campaign.unique_clicks_count ?? 0} unique / {analyticsData.campaign.total_clicks_count ?? 0} total
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-border bg-white p-3">
+                      <p className="text-[10.5px] font-bold uppercase text-ink-faint">Unsubscribed</p>
+                      <p className="text-lg font-extrabold text-amber-700 mt-0.5">
+                        {analyticsData.campaign.unsubscribed_count ?? 0}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-border bg-white p-3">
+                      <p className="text-[10.5px] font-bold uppercase text-ink-faint">Devices</p>
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {analyticsData.device_breakdown.length === 0 ? (
+                          <span className="text-[11px] text-ink-faint">No opens yet</span>
+                        ) : (
+                          analyticsData.device_breakdown.map((d) => (
+                            <span key={d.device_type} className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold capitalize text-ink">
+                              {d.device_type}: {d.count}
+                            </span>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Clicked Links */}
+                  <div className="rounded-xl border border-border bg-white overflow-hidden">
+                    <div className="px-4 py-2.5 border-b border-border bg-surface-sunken/40 text-xs font-bold text-ink">
+                      Tracked Links ({analyticsData.tracked_links.length})
+                    </div>
+                    {analyticsData.tracked_links.length === 0 ? (
+                      <p className="p-4 text-xs text-ink-muted">No links tracked in this campaign.</p>
+                    ) : (
+                      <div className="divide-y divide-border">
+                        {analyticsData.tracked_links.map((lnk) => (
+                          <div key={lnk.id} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
+                            <a href={lnk.original_url} target="_blank" rel="noreferrer" className="truncate font-mono text-primary-600 hover:underline">
+                              {lnk.original_url}
+                            </a>
+                            <span className="shrink-0 font-bold text-ink">
+                              {lnk.unique_clicks} unique ({lnk.total_clicks} total)
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Hot Engaged Recipients + Recent Timeline */}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div className="rounded-xl border border-border bg-white overflow-hidden">
+                      <div className="px-4 py-2.5 border-b border-border bg-surface-sunken/40 text-xs font-bold text-ink">
+                        Most Engaged Recipients ({analyticsData.top_engaged_recipients.length})
+                      </div>
+                      {analyticsData.top_engaged_recipients.length === 0 ? (
+                        <p className="p-4 text-xs text-ink-muted">No open/click engagement recorded yet.</p>
+                      ) : (
+                        <div className="divide-y divide-border max-h-64 overflow-y-auto">
+                          {analyticsData.top_engaged_recipients.map((rec) => (
+                            <div key={rec.id} className="px-4 py-2 flex items-center justify-between gap-2 text-xs">
+                              <div className="truncate">
+                                <p className="font-bold text-ink truncate">{rec.name || rec.email}</p>
+                                <p className="text-[10.5px] font-mono text-ink-faint truncate">{rec.email}</p>
+                              </div>
+                              <div className="text-right shrink-0">
+                                <span className="inline-block rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 mr-1">
+                                  {rec.opened_count ?? 0} open
+                                </span>
+                                <span className="inline-block rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-primary-700">
+                                  {rec.clicked_count ?? 0} click
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="rounded-xl border border-border bg-white overflow-hidden">
+                      <div className="px-4 py-2.5 border-b border-border bg-surface-sunken/40 text-xs font-bold text-ink">
+                        Recent Activity Stream ({analyticsData.recent_events.length})
+                      </div>
+                      {analyticsData.recent_events.length === 0 ? (
+                        <p className="p-4 text-xs text-ink-muted">No tracking events logged yet.</p>
+                      ) : (
+                        <div className="divide-y divide-border max-h-64 overflow-y-auto">
+                          {analyticsData.recent_events.map((ev) => (
+                            <div key={ev.id} className="px-4 py-2 flex items-center justify-between gap-2 text-xs">
+                              <div className="truncate">
+                                <p className="font-semibold text-ink truncate">
+                                  <span className="uppercase text-[10px] font-bold mr-1.5 text-primary-600">{ev.event_type}</span>
+                                  {ev.recipient_name || ev.recipient_email}
+                                </p>
+                                <p className="text-[10.5px] text-ink-faint truncate">
+                                  {ev.device_type}{ev.link_url ? ` · ${ev.link_url}` : ""}
+                                </p>
+                              </div>
+                              <span className="shrink-0 text-[10.5px] text-ink-faint">
+                                {new Date(ev.created_at).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           </Card>
         </div>

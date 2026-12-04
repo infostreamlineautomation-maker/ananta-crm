@@ -2,8 +2,12 @@ from django.utils.text import get_valid_filename, slugify
 from rest_framework import serializers
 
 from .models import (
+    AutomationExecutionLog,
+    AutomationRule,
     CampaignRecipient,
+    CampaignTrackedLink,
     EmailTemplate,
+    EmailTrackingEvent,
     MarketingCampaign,
     MarketingLead,
     MarketingSuppression,
@@ -160,13 +164,32 @@ class CampaignRecipientSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = CampaignRecipient
-        fields = ["id", "email", "name", "company_name", "client", "client_name", "status", "error_message", "sent_at"]
+        fields = [
+            "id",
+            "email",
+            "name",
+            "company_name",
+            "client",
+            "client_name",
+            "status",
+            "error_message",
+            "sent_at",
+            "opened_count",
+            "first_opened_at",
+            "last_opened_at",
+            "clicked_count",
+            "first_clicked_at",
+            "last_clicked_at",
+            "unsubscribed_at",
+        ]
 
 
 class MarketingCampaignSerializer(serializers.ModelSerializer):
     template_name = serializers.SerializerMethodField()
     created_by_name = serializers.CharField(source="created_by.get_full_name", read_only=True, default="")
     pending_count = serializers.SerializerMethodField()
+    open_rate = serializers.SerializerMethodField()
+    click_rate = serializers.SerializerMethodField()
 
     class Meta:
         model = MarketingCampaign
@@ -186,6 +209,16 @@ class MarketingCampaignSerializer(serializers.ModelSerializer):
             "sent_count",
             "failed_count",
             "pending_count",
+            "track_opens",
+            "track_clicks",
+            "include_unsubscribe",
+            "unique_opens_count",
+            "total_opens_count",
+            "unique_clicks_count",
+            "total_clicks_count",
+            "unsubscribed_count",
+            "open_rate",
+            "click_rate",
             "attachment_name",
             "last_error",
             "created_by_name",
@@ -199,6 +232,16 @@ class MarketingCampaignSerializer(serializers.ModelSerializer):
 
     def get_pending_count(self, obj):
         return max(0, (obj.total_recipients or 0) - (obj.sent_count or 0) - (obj.failed_count or 0))
+
+    def get_open_rate(self, obj):
+        if not obj.sent_count:
+            return 0.0
+        return round((obj.unique_opens_count / obj.sent_count) * 100.0, 1)
+
+    def get_click_rate(self, obj):
+        if not obj.sent_count:
+            return 0.0
+        return round((obj.unique_clicks_count / obj.sent_count) * 100.0, 1)
 
 
 class MarketingSuppressionSerializer(serializers.ModelSerializer):
@@ -231,6 +274,11 @@ class MarketingLeadSerializer(serializers.ModelSerializer):
             "last_sent_at",
             "last_send_status",
             "last_send_error",
+            "total_opens",
+            "total_clicks",
+            "last_opened_at",
+            "last_clicked_at",
+            "engagement_score",
             "created_by_name",
             "created_at",
             "updated_at",
@@ -241,6 +289,11 @@ class MarketingLeadSerializer(serializers.ModelSerializer):
             "last_sent_at",
             "last_send_status",
             "last_send_error",
+            "total_opens",
+            "total_clicks",
+            "last_opened_at",
+            "last_clicked_at",
+            "engagement_score",
             "created_by_name",
             "created_at",
             "updated_at",
@@ -248,3 +301,81 @@ class MarketingLeadSerializer(serializers.ModelSerializer):
 
     def validate_email(self, value):
         return (value or "").strip().lower()
+
+
+class CampaignTrackedLinkSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CampaignTrackedLink
+        fields = ["id", "original_url", "label", "total_clicks", "unique_clicks"]
+
+
+class EmailTrackingEventSerializer(serializers.ModelSerializer):
+    recipient_email = serializers.CharField(source="recipient.email", read_only=True)
+    recipient_name = serializers.CharField(source="recipient.name", read_only=True, default="")
+    link_url = serializers.CharField(source="tracked_link.original_url", read_only=True, default="")
+
+    class Meta:
+        model = EmailTrackingEvent
+        fields = [
+            "id",
+            "event_type",
+            "device_type",
+            "recipient_email",
+            "recipient_name",
+            "link_url",
+            "created_at",
+        ]
+
+
+class AutomationRuleSerializer(serializers.ModelSerializer):
+    email_template_name = serializers.CharField(source="email_template.name", read_only=True, default="")
+    trigger_label = serializers.CharField(source="get_trigger_type_display", read_only=True)
+
+    class Meta:
+        model = AutomationRule
+        fields = [
+            "id",
+            "name",
+            "description",
+            "is_active",
+            "trigger_type",
+            "trigger_label",
+            "send_email",
+            "send_whatsapp",
+            "send_portal_inbox",
+            "notify_admin",
+            "email_template",
+            "email_template_name",
+            "email_subject",
+            "email_body",
+            "whatsapp_message",
+            "whatsapp_meta_template_name",
+            "conditions",
+            "created_at",
+            "updated_at",
+        ]
+
+
+class AutomationExecutionLogSerializer(serializers.ModelSerializer):
+    rule_name = serializers.CharField(source="rule.name", read_only=True, default="Automation Rule")
+
+    class Meta:
+        model = AutomationExecutionLog
+        fields = [
+            "id",
+            "rule",
+            "rule_name",
+            "trigger_type",
+            "channel",
+            "target_type",
+            "target_id",
+            "recipient",
+            "attempt_number",
+            "status",
+            "provider_message_id",
+            "rendered_preview",
+            "whatsapp_launch_url",
+            "error_message",
+            "next_eligible_at",
+            "created_at",
+        ]

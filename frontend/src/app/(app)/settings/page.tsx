@@ -30,7 +30,7 @@ const TABS = [
 
 export default function SettingsPage() {
   const toast = useToast();
-  const { refresh: refreshOrg } = useOrganization();
+  const { activeOrganization, refresh: refreshOrg } = useOrganization();
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState("general");
@@ -41,6 +41,7 @@ export default function SettingsPage() {
   const [testEmail, setTestEmail] = useState("");
   const [testingEmail, setTestingEmail] = useState(false);
   const [testPhone, setTestPhone] = useState("");
+  const [testingWaApi, setTestingWaApi] = useState(false);
   const [confirmSaveOpen, setConfirmSaveOpen] = useState(false);
 
   useEffect(() => {
@@ -80,6 +81,16 @@ export default function SettingsPage() {
           whatsapp_order_template: s.whatsapp_order_template || "",
           whatsapp_quote_template: s.whatsapp_quote_template || "",
           whatsapp_payment_template: s.whatsapp_payment_template || "",
+          whatsapp_provider: s.whatsapp_provider || "manual_web",
+          whatsapp_phone_number_id: s.whatsapp_phone_number_id || "",
+          whatsapp_waba_id: s.whatsapp_waba_id || "",
+          whatsapp_access_token: s.whatsapp_access_token || "",
+          whatsapp_webhook_verify_token: s.whatsapp_webhook_verify_token || "",
+          whatsapp_custom_endpoint: s.whatsapp_custom_endpoint || "",
+          whatsapp_custom_api_key: s.whatsapp_custom_api_key || "",
+          automation_enabled: s.automation_enabled !== undefined ? String(s.automation_enabled) : "true",
+          automation_business_hours_start: s.automation_business_hours_start || "09:30",
+          automation_business_hours_end: s.automation_business_hours_end || "19:30",
         });
       })
       .finally(() => setLoading(false));
@@ -478,8 +489,115 @@ export default function SettingsPage() {
                 </div>
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200">
                   <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                  Active 1-Click Integration
+                  {form.whatsapp_provider === "meta_cloud"
+                    ? "Meta WhatsApp Cloud API"
+                    : form.whatsapp_provider === "custom_webhook"
+                      ? "Custom Webhook Relay"
+                      : "Active 1-Click Integration"}
                 </span>
+              </div>
+
+              {/* Automation Provider & Business Hours */}
+              <div className="mb-6 rounded-xl border border-border bg-surface-sunken/40 p-4 flex flex-col gap-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h5 className="text-xs font-bold text-ink">Auto-Reply &amp; Background Dispatch Mode</h5>
+                    <p className="text-[11px] text-ink-muted mt-0.5">
+                      Choose how scheduled CRM follow-ups and auto-replies send WhatsApp messages (Email &amp; Portal Inbox run automatically via SMTP).
+                    </p>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.automation_enabled !== "false"}
+                      onChange={(e) => set("automation_enabled", e.target.checked ? "true" : "false")}
+                      className="h-4 w-4 rounded accent-[var(--color-primary-500)]"
+                    />
+                    Enable CRM Auto-Replies
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <Field label="WhatsApp Dispatch Provider">
+                    <select
+                      value={form.whatsapp_provider || "manual_web"}
+                      onChange={(e) => set("whatsapp_provider", e.target.value)}
+                      className="h-9 w-full rounded-md border border-border bg-white px-2.5 text-xs font-semibold text-ink"
+                    >
+                      <option value="manual_web">1-Click Manual Queue (Free / No API)</option>
+                      <option value="meta_cloud">Meta WhatsApp Cloud API (Auto-Send)</option>
+                      <option value="custom_webhook">Custom Webhook Relay (Gupshup / Interakt / WATI)</option>
+                    </select>
+                  </Field>
+                  <Field label="Business Hours Start (IST)" hint="Scheduled nudges wait until after this time">
+                    <Input
+                      type="time"
+                      value={form.automation_business_hours_start || "09:30"}
+                      onChange={(e) => set("automation_business_hours_start", e.target.value)}
+                    />
+                  </Field>
+                  <Field label="Business Hours End (IST)" hint="No automated marketing nudges after this time">
+                    <Input
+                      type="time"
+                      value={form.automation_business_hours_end || "19:30"}
+                      onChange={(e) => set("automation_business_hours_end", e.target.value)}
+                    />
+                  </Field>
+                </div>
+
+                {form.whatsapp_provider === "meta_cloud" && (
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 border-t border-border/60 pt-4">
+                    <Field label="Meta Phone Number ID">
+                      <Input
+                        value={form.whatsapp_phone_number_id ?? ""}
+                        onChange={(e) => set("whatsapp_phone_number_id", e.target.value)}
+                        placeholder="e.g. 123456789012345"
+                      />
+                    </Field>
+                    <Field label="WhatsApp Business Account (WABA) ID">
+                      <Input
+                        value={form.whatsapp_waba_id ?? ""}
+                        onChange={(e) => set("whatsapp_waba_id", e.target.value)}
+                        placeholder="Optional WABA ID"
+                      />
+                    </Field>
+                    <Field label="Meta Permanent Access Token" hint="Stored encrypted/masked on server">
+                      <Input
+                        type="password"
+                        value={form.whatsapp_access_token ?? ""}
+                        onChange={(e) => set("whatsapp_access_token", e.target.value)}
+                        placeholder="EAAG..."
+                      />
+                    </Field>
+                    <Field label="Inbound Webhook Verify Token" hint={`Callback URL: /api/marketing/webhooks/whatsapp/${activeOrganization?.slug || "your-org"}/`}>
+                      <Input
+                        value={form.whatsapp_webhook_verify_token ?? ""}
+                        onChange={(e) => set("whatsapp_webhook_verify_token", e.target.value)}
+                        placeholder="ananta-wa-verify-token"
+                      />
+                    </Field>
+                  </div>
+                )}
+
+                {form.whatsapp_provider === "custom_webhook" && (
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 border-t border-border/60 pt-4">
+                    <Field label="Custom Webhook POST Endpoint" hint="Receives JSON { phone, message, organization, client_name }">
+                      <Input
+                        value={form.whatsapp_custom_endpoint ?? ""}
+                        onChange={(e) => set("whatsapp_custom_endpoint", e.target.value)}
+                        placeholder="https://your-gateway.example.com/send"
+                      />
+                    </Field>
+                    <Field label="Custom API Bearer Key (Optional)">
+                      <Input
+                        type="password"
+                        value={form.whatsapp_custom_api_key ?? ""}
+                        onChange={(e) => set("whatsapp_custom_api_key", e.target.value)}
+                        placeholder="Bearer token or API secret"
+                      />
+                    </Field>
+                  </div>
+                )}
               </div>
 
               {/* Business Number & Country Code */}
@@ -565,13 +683,13 @@ export default function SettingsPage() {
                 </Field>
               </div>
 
-              {/* Live Test WhatsApp Launcher */}
+              {/* Live Test WhatsApp Launcher & Automated API Tester */}
               <div className="mt-4 rounded-lg border border-border bg-emerald-50/40 p-4">
-                <h5 className="text-xs font-bold text-emerald-900">Test WhatsApp Web Launcher</h5>
+                <h5 className="text-xs font-bold text-emerald-900">Test WhatsApp Dispatch</h5>
                 <p className="text-[11.5px] text-emerald-700 mt-0.5">
-                  Enter a test phone number with country code to test opening WhatsApp with a sample CRM message.
+                  Test opening a 1-click WhatsApp Web chat or dispatch a live test message through your saved Cloud API / Webhook provider.
                 </p>
-                <div className="mt-3 flex flex-col sm:flex-row gap-2 max-w-md">
+                <div className="mt-3 flex flex-col sm:flex-row gap-2 max-w-xl">
                   <Input
                     type="tel"
                     value={testPhone}
@@ -596,6 +714,44 @@ export default function SettingsPage() {
                   >
                     Test WhatsApp Link
                   </Button>
+                  {form.whatsapp_provider !== "manual_web" && (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      loading={testingWaApi}
+                      onClick={async () => {
+                        if (!testPhone.trim()) {
+                          toast.error("Enter a test phone number first.");
+                          return;
+                        }
+                        setTestingWaApi(true);
+                        try {
+                          const res = await apiFetch<{ status: string; error?: string; provider_message_id?: string }>(
+                            "/api/marketing/automations/test-whatsapp/",
+                            {
+                              method: "POST",
+                              body: JSON.stringify({
+                                phone: testPhone.trim(),
+                                message: `Hello from ${activeOrganization?.name || "Ananta CRM"}! Your automated WhatsApp gateway is live.`,
+                              }),
+                            }
+                          );
+                          if (res.status === "sent") {
+                            toast.success(`Automated WhatsApp sent! (${res.provider_message_id || "OK"})`);
+                          } else {
+                            toast.error(res.error || `Status: ${res.status}`);
+                          }
+                        } catch (err) {
+                          toast.error(err instanceof ApiError ? err.message : "Could not dispatch test WhatsApp.");
+                        } finally {
+                          setTestingWaApi(false);
+                        }
+                      }}
+                      className="whitespace-nowrap text-xs font-semibold"
+                    >
+                      Test Auto API
+                    </Button>
+                  )}
                 </div>
               </div>
             </>

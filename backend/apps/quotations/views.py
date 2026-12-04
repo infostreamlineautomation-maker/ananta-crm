@@ -604,6 +604,12 @@ class QuotationViewSet(SoftDeleteModuleViewSet):
         except Exception:
             pass
 
+        try:
+            from apps.marketing.automations import enqueue_crm_event_rules
+            enqueue_crm_event_rules("quote_accepted", quotation.organization_id, "quotation", quotation.id)
+        except Exception:
+            pass
+
         serializer = self.get_serializer(quotation)
         return Response(serializer.data)
 
@@ -663,6 +669,7 @@ class QuotationViewSet(SoftDeleteModuleViewSet):
             )
         except Exception:
             pass
+
         serializer = self.get_serializer(quotation)
         return Response(serializer.data)
 

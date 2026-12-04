@@ -29,6 +29,10 @@ class OrganizationSettingsSerializer(serializers.ModelSerializer):
             "notify_on_quote_accepted", "notify_on_payment_received",
             "whatsapp_number", "whatsapp_default_country_code",
             "whatsapp_order_template", "whatsapp_quote_template", "whatsapp_payment_template",
+            "whatsapp_provider", "whatsapp_phone_number_id", "whatsapp_waba_id",
+            "whatsapp_access_token", "whatsapp_webhook_verify_token",
+            "whatsapp_custom_endpoint", "whatsapp_custom_api_key",
+            "automation_enabled", "automation_business_hours_start", "automation_business_hours_end",
         ]
         read_only_fields = ["id", "slug"]
 

@@ -232,3 +232,8 @@ LOGGING = {
         },
     },
 }
+
+# Marketing tracking & automation configuration (zero-lag public endpoints)
+PUBLIC_BACKEND_URL = os.environ.get("PUBLIC_BACKEND_URL", "").strip().rstrip("/")
+PUBLIC_FRONTEND_URL = os.environ.get("PUBLIC_FRONTEND_URL", "https://crm.meewaindustries.com").strip().rstrip("/")
+MARKETING_CRON_SECRET = os.environ.get("MARKETING_CRON_SECRET", "").strip()

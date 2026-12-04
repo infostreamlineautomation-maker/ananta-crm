@@ -12,6 +12,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr, formatdate, make_msgid
 
+from django.conf import settings
 from django.core.validators import validate_email
 from django.core.exceptions import ValidationError
 from django.db import connections
@@ -21,7 +22,7 @@ from django.utils.html import escape
 
 from apps.organizations.models import CommunicationLog
 
-from .models import CampaignRecipient, MarketingCampaign, MarketingLead
+from .models import CampaignRecipient, CampaignTrackedLink, MarketingCampaign, MarketingLead
 
 logger = logging.getLogger(__name__)
 
@@ -392,6 +393,12 @@ def _run_campaign_worker(campaign_id: int) -> None:
         delay_sec = max(0.0, float(campaign.delay_seconds or 0.0))
         base_html = template.html_content
         has_placeholders = "{{" in base_html
+        base_url = resolve_tracking_base_url(campaign=campaign)
+        tracked_link_map = (
+            prepare_tracked_campaign_links(campaign, base_html)
+            if (campaign.track_clicks and base_url)
+            else {}
+        )
         static_plain = html_to_plain_text(base_html) if not has_placeholders else ""
 
         try:
@@ -437,13 +444,20 @@ def _run_campaign_worker(campaign_id: int) -> None:
                 else base_html
             )
             plain = html_to_plain_text(rendered_html) if has_placeholders else static_plain
+            tracked_html = inject_recipient_tracking_html(
+                rendered_html,
+                campaign=campaign,
+                recipient=rec,
+                base_url=base_url,
+                tracked_link_map=tracked_link_map,
+            )
 
             msg = build_rfc_message(
                 sender_name=sender_name,
                 sender_email=sender_email,
                 recipient_email=rec.email,
                 subject=campaign.subject,
-                html_content=rendered_html,
+                html_content=tracked_html,
                 plain_content=plain,
                 reply_to=reply_to,
                 cc_emails=cc_list,
@@ -775,6 +789,7 @@ def send_single_lead_email(
     cc_emails: str = "",
     attachment_name: str = "",
     attachment_bytes: bytes | None = None,
+    tracking_base_url: str = "",
 ) -> tuple[MarketingCampaign, bool, str]:
     """Immediately dispatch a 1-to-1 email to a MarketingLead and record campaign + lead tracking."""
     summary = get_org_smtp_summary(org)
@@ -796,6 +811,7 @@ def send_single_lead_email(
     final_subject = (subject or template.default_subject or f"{org.name} Update").strip()
 
     now_ts = timezone.now()
+    resolved_base = resolve_tracking_base_url(explicit_url=tracking_base_url)
     campaign = MarketingCampaign.objects.create(
         organization=org,
         template=template,
@@ -809,6 +825,7 @@ def send_single_lead_email(
         status=MarketingCampaign.STATUS_SENDING,
         total_recipients=1,
         attachment_name=attachment_name,
+        tracking_base_url=resolved_base,
         started_at=now_ts,
         created_by=user,
         updated_by=user,
@@ -822,12 +839,25 @@ def send_single_lead_email(
         status=CampaignRecipient.STATUS_PENDING,
     )
 
+    link_map = (
+        prepare_tracked_campaign_links(campaign, rendered_html)
+        if (campaign.track_clicks and resolved_base)
+        else {}
+    )
+    tracked_html = inject_recipient_tracking_html(
+        rendered_html,
+        campaign=campaign,
+        recipient=rec,
+        base_url=resolved_base,
+        tracked_link_map=link_map,
+    )
+
     msg = build_rfc_message(
         sender_name=sender_name,
         sender_email=sender_email,
         recipient_email=lead.email,
         subject=final_subject,
-        html_content=rendered_html,
+        html_content=tracked_html,
         plain_content=plain,
         reply_to=reply_to,
         cc_emails=cc_list,
@@ -880,3 +910,97 @@ def send_single_lead_email(
                 server.quit()
             except Exception:
                 pass
+
+
+_ANCHOR_HREF_RE = re.compile(
+    r'(<a\b[^>]*?\bhref\s*=\s*)(["\'])(https?://[^"\']+)\2([^>]*>)(.*?)</a>',
+    flags=re.IGNORECASE | re.DOTALL,
+)
+
+
+def resolve_tracking_base_url(request=None, campaign=None, explicit_url: str = "") -> str:
+    """Resolve HTTPS tracking base URL safely from settings, campaign snapshot, or incoming request."""
+    env_url = (getattr(settings, "PUBLIC_BACKEND_URL", "") or "").strip().rstrip("/")
+    if env_url:
+        return env_url
+    if explicit_url:
+        return explicit_url.strip().rstrip("/")
+    if campaign and getattr(campaign, "tracking_base_url", ""):
+        return campaign.tracking_base_url.strip().rstrip("/")
+    if request is not None:
+        return request.build_absolute_uri("/").rstrip("/")
+    return ""
+
+
+def prepare_tracked_campaign_links(campaign: MarketingCampaign, html: str) -> dict[str, CampaignTrackedLink]:
+    """Pre-register all http(s) anchor links in a campaign HTML template cleanly before batch dispatch."""
+    link_map: dict[str, CampaignTrackedLink] = {
+        obj.original_url: obj for obj in CampaignTrackedLink.objects.filter(campaign=campaign)
+    }
+    for m in _ANCHOR_HREF_RE.finditer(html or ""):
+        url = (m.group(3) or "").strip()
+        if not url or "/api/marketing/t/" in url:
+            continue
+        if url not in link_map:
+            raw_label = re.sub(r"<[^>]+>", "", m.group(5) or "")
+            label = re.sub(r"\s+", " ", raw_label).strip()[:190] or url[:190]
+            obj, _ = CampaignTrackedLink.objects.get_or_create(
+                campaign=campaign,
+                original_url=url[:1000],
+                defaults={"label": label},
+            )
+            link_map[url] = obj
+    return link_map
+
+
+def inject_recipient_tracking_html(
+    html: str,
+    *,
+    campaign: MarketingCampaign,
+    recipient: CampaignRecipient,
+    base_url: str,
+    tracked_link_map: dict[str, CampaignTrackedLink] | None = None,
+) -> str:
+    """Rewrite tracked links + inject unsubscribe footer + append 1x1 open pixel cleanly."""
+    if not base_url or not html:
+        return html
+
+    out = html
+    rec_token = str(recipient.tracking_token)
+
+    if campaign.track_clicks and tracked_link_map:
+        def _replace_anchor(match):
+            prefix, quote, orig_url, rest, inner = match.groups()
+            link_obj = tracked_link_map.get(orig_url.strip())
+            if not link_obj:
+                return match.group(0)
+            tracked_href = f"{base_url}/api/marketing/t/c/{link_obj.token}/?r={rec_token}"
+            return f"{prefix}{quote}{tracked_href}{quote}{rest}{inner}</a>"
+
+        out = _ANCHOR_HREF_RE.sub(_replace_anchor, out)
+
+    additions = []
+    if campaign.include_unsubscribe and "/api/marketing/t/u/" not in out:
+        unsub_url = f"{base_url}/api/marketing/t/u/{rec_token}/"
+        additions.append(
+            f'<div style="text-align:center;padding:14px 12px;font-family:Arial,sans-serif;'
+            f'font-size:11px;color:#64748b;">'
+            f'Prefer not to receive promotional emails? '
+            f'<a href="{unsub_url}" style="color:#475569;text-decoration:underline;">Unsubscribe here</a>.'
+            f"</div>"
+        )
+
+    if campaign.track_opens:
+        pixel_url = f"{base_url}/api/marketing/t/o/{rec_token}.gif"
+        additions.append(
+            f'<img src="{pixel_url}" width="1" height="1" alt="" '
+            f'style="display:none;width:1px;height:1px;border:0;overflow:hidden;" />'
+        )
+
+    if additions:
+        snippet = "\n".join(additions)
+        if re.search(r"</body>", out, flags=re.IGNORECASE):
+            out = re.sub(r"</body>", f"{snippet}\n</body>", out, count=1, flags=re.IGNORECASE)
+        else:
+            out = f"{out}\n{snippet}"
+    return out

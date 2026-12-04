@@ -18,6 +18,13 @@ class OrganizationMiddleware:
 
     def __call__(self, request):
         request.organization = None
+        path = request.path or ""
+        if (
+            path.startswith("/api/marketing/t/")
+            or path.startswith("/api/marketing/webhooks/")
+            or path == "/api/marketing/cron-tick/"
+        ):
+            return self.get_response(request)
         user = getattr(request, "user", None)
 
         if user is not None and user.is_authenticated:

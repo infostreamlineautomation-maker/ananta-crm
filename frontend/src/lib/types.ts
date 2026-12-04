@@ -218,6 +218,16 @@ export interface Organization {
   whatsapp_order_template?: string;
   whatsapp_quote_template?: string;
   whatsapp_payment_template?: string;
+  whatsapp_provider?: "manual_web" | "meta_cloud" | "custom_webhook";
+  whatsapp_phone_number_id?: string;
+  whatsapp_waba_id?: string;
+  whatsapp_access_token?: string;
+  whatsapp_webhook_verify_token?: string;
+  whatsapp_custom_endpoint?: string;
+  whatsapp_custom_api_key?: string;
+  automation_enabled?: boolean;
+  automation_business_hours_start?: string;
+  automation_business_hours_end?: string;
 }
 
 export interface Country {
@@ -278,6 +288,16 @@ export interface AppSettings {
   whatsapp_order_template?: string;
   whatsapp_quote_template?: string;
   whatsapp_payment_template?: string;
+  whatsapp_provider?: "manual_web" | "meta_cloud" | "custom_webhook";
+  whatsapp_phone_number_id?: string;
+  whatsapp_waba_id?: string;
+  whatsapp_access_token?: string;
+  whatsapp_webhook_verify_token?: string;
+  whatsapp_custom_endpoint?: string;
+  whatsapp_custom_api_key?: string;
+  automation_enabled?: boolean;
+  automation_business_hours_start?: string;
+  automation_business_hours_end?: string;
 }
 
 export interface CommunicationLog {
@@ -902,6 +922,16 @@ export interface MarketingCampaign {
   sent_count: number;
   failed_count: number;
   pending_count: number;
+  track_opens?: boolean;
+  track_clicks?: boolean;
+  include_unsubscribe?: boolean;
+  unique_opens_count?: number;
+  total_opens_count?: number;
+  unique_clicks_count?: number;
+  total_clicks_count?: number;
+  unsubscribed_count?: number;
+  open_rate?: number;
+  click_rate?: number;
   attachment_name: string;
   last_error: string;
   created_by_name?: string;
@@ -920,6 +950,13 @@ export interface CampaignRecipientItem {
   status: "pending" | "sent" | "failed" | "skipped";
   error_message: string;
   sent_at: string | null;
+  opened_count?: number;
+  first_opened_at?: string | null;
+  last_opened_at?: string | null;
+  clicked_count?: number;
+  first_clicked_at?: string | null;
+  last_clicked_at?: string | null;
+  unsubscribed_at?: string | null;
 }
 
 export interface MarketingSuppressionItem {
@@ -983,6 +1020,11 @@ export interface MarketingLeadItem {
   last_sent_at: string | null;
   last_send_status: string;
   last_send_error: string;
+  total_opens?: number;
+  total_clicks?: number;
+  last_opened_at?: string | null;
+  last_clicked_at?: string | null;
+  engagement_score?: "hot" | "warm" | "cold";
   created_by_name?: string;
   created_at: string;
   updated_at: string;
@@ -1008,5 +1050,175 @@ export interface LeadImportSummary {
   duplicate_in_file_count: number;
   invalid_count: number;
   invalid_samples: string[];
+}
+
+export interface CampaignTrackedLink {
+  id: number;
+  original_url: string;
+  label: string;
+  total_clicks: number;
+  unique_clicks: number;
+}
+
+export interface EmailTrackingEventItem {
+  id: number;
+  event_type: "open" | "click" | "unsubscribe";
+  device_type: "desktop" | "mobile" | "bot" | "unknown";
+  recipient_email: string;
+  recipient_name: string;
+  link_url: string | null;
+  created_at: string;
+}
+
+export interface CampaignAnalyticsResponse {
+  campaign: MarketingCampaign;
+  tracked_links: CampaignTrackedLink[];
+  top_engaged_recipients: CampaignRecipientItem[];
+  recent_events: EmailTrackingEventItem[];
+  device_breakdown: { device_type: string; count: number }[];
+}
+
+export type AutomationTriggerType =
+  | "pending_payment"
+  | "deliverable_overdue"
+  | "quotation_followup"
+  | "order_ready"
+  | "order_delivered"
+  | "client_order_received"
+  | "quote_accepted"
+  | "marketing_high_intent"
+  | "inbox_auto_reply"
+  | "whatsapp_inbound_keyword";
+
+export interface AutomationRuleItem {
+  id: number;
+  name: string;
+  description: string;
+  is_active: boolean;
+  trigger_type: AutomationTriggerType;
+  trigger_label?: string;
+  send_email: boolean;
+  send_whatsapp: boolean;
+  send_portal_inbox: boolean;
+  notify_admin: boolean;
+  email_template: number | null;
+  email_template_name?: string | null;
+  email_subject: string;
+  email_body: string;
+  whatsapp_message: string;
+  whatsapp_meta_template_name: string;
+  conditions: Record<string, unknown>;
+  created_by_name?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AutomationExecutionLogItem {
+  id: number;
+  rule: number | null;
+  rule_name: string;
+  trigger_type: string;
+  channel: "email" | "whatsapp" | "inbox";
+  target_type: string;
+  target_id: number;
+  recipient: string;
+  attempt_number: number;
+  status: "sent" | "queued_manual" | "skipped" | "failed";
+  provider_message_id: string;
+  rendered_preview: string;
+  whatsapp_launch_url: string;
+  error_message: string;
+  next_eligible_at: string | null;
+  created_at: string;
+}
+
+export interface AutomationPresetItem {
+  key: string;
+  name: string;
+  description: string;
+  trigger_type: AutomationTriggerType;
+  send_email: boolean;
+  send_whatsapp: boolean;
+  send_portal_inbox: boolean;
+  notify_admin: boolean;
+  email_subject: string;
+  email_body: string;
+  whatsapp_message: string;
+  conditions: Record<string, unknown>;
+  already_added: boolean;
+}
+
+export interface MarketingDailyPoint {
+  date: string;
+  label: string;
+  sent: number;
+  opens: number;
+  clicks: number;
+  auto_replies: number;
+}
+
+export interface MarketingDashboardResponse {
+  date_from: string;
+  date_to: string;
+  system_health: {
+    smtp_configured: boolean;
+    templates_count: number;
+    whatsapp_provider: "manual_web" | "meta_cloud" | "custom_webhook";
+    automation_enabled: boolean;
+    active_rules_count: number;
+    paused_rules_count: number;
+    pending_manual_wa_count: number;
+  };
+  kpis: {
+    emails_sent: number;
+    campaign_emails_sent: number;
+    auto_emails_sent: number;
+    emails_failed: number;
+    delivery_rate: number;
+    unique_opens: number;
+    total_opens: number;
+    open_rate: number;
+    unique_clicks: number;
+    total_clicks: number;
+    click_rate: number;
+    ctor: number;
+    unsubscribes_in_range: number;
+    total_suppressed: number;
+    total_leads: number;
+    hot_leads: number;
+    warm_leads: number;
+    cold_leads: number;
+    auto_replies_sent: number;
+    auto_replies_failed: number;
+  };
+  daily_trend: MarketingDailyPoint[];
+  engagement_funnel: {
+    key: string;
+    label: string;
+    count: number;
+  }[];
+  breakdowns: {
+    lead_temperature: StatusBreakdownItem[];
+    devices: StatusBreakdownItem[];
+    automation_channels: StatusBreakdownItem[];
+  };
+  top_campaigns: MarketingCampaign[];
+  hot_leads: MarketingLeadItem[];
+  trigger_breakdown: {
+    trigger_type: string;
+    label: string;
+    sent: number;
+    queued_manual: number;
+    failed: number;
+  }[];
+  recent_activity: {
+    id: string;
+    kind: "tracking" | "automation";
+    type: string;
+    title: string;
+    subtitle: string;
+    device: string;
+    created_at: string;
+  }[];
 }
 

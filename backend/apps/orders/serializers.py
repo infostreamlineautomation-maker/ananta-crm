@@ -239,6 +239,11 @@ class OrderSerializer(SameOrganizationFieldsMixin, serializers.ModelSerializer):
                     client=order.client,
                     order=order,
                 )
+                try:
+                    from apps.marketing.automations import enqueue_crm_event_rules
+                    enqueue_crm_event_rules("client_order_received", order.organization_id, "order", order.id)
+                except Exception:
+                    pass
             else:
                 Notification.objects.create(
                     organization=order.organization,

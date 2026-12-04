@@ -1,3 +1,4 @@
+import uuid
 from pathlib import Path
 from django.conf import settings
 from django.db import models
@@ -142,6 +143,17 @@ class MarketingCampaign(AuditedModel):
     sent_count = models.PositiveIntegerField(default=0)
     failed_count = models.PositiveIntegerField(default=0)
 
+    # Zero-lag tracking settings & aggregates
+    track_opens = models.BooleanField(default=True)
+    track_clicks = models.BooleanField(default=True)
+    include_unsubscribe = models.BooleanField(default=True)
+    tracking_base_url = models.CharField(max_length=255, blank=True)
+    unique_opens_count = models.PositiveIntegerField(default=0)
+    total_opens_count = models.PositiveIntegerField(default=0)
+    unique_clicks_count = models.PositiveIntegerField(default=0)
+    total_clicks_count = models.PositiveIntegerField(default=0)
+    unsubscribed_count = models.PositiveIntegerField(default=0)
+
     attachment_file = models.FileField(upload_to="marketing/attachments/", null=True, blank=True)
     attachment_name = models.CharField(max_length=255, blank=True)
     last_error = models.TextField(blank=True)
@@ -200,11 +212,21 @@ class CampaignRecipient(models.Model):
     error_message = models.TextField(blank=True)
     sent_at = models.DateTimeField(null=True, blank=True)
 
+    tracking_token = models.UUIDField(default=uuid.uuid4, unique=True, db_index=True)
+    opened_count = models.PositiveIntegerField(default=0)
+    first_opened_at = models.DateTimeField(null=True, blank=True)
+    last_opened_at = models.DateTimeField(null=True, blank=True)
+    clicked_count = models.PositiveIntegerField(default=0)
+    first_clicked_at = models.DateTimeField(null=True, blank=True)
+    last_clicked_at = models.DateTimeField(null=True, blank=True)
+    unsubscribed_at = models.DateTimeField(null=True, blank=True)
+
     class Meta:
         ordering = ["id"]
         unique_together = ("campaign", "email")
         indexes = [
             models.Index(fields=["campaign", "status"], name="mkt_rec_cmp_st_idx"),
+            models.Index(fields=["campaign", "sent_at"], name="mkt_rec_cmp_snt_idx"),
         ]
 
     def __str__(self):
@@ -271,13 +293,204 @@ class MarketingLead(AuditedModel):
     last_send_status = models.CharField(max_length=20, blank=True)
     last_send_error = models.TextField(blank=True)
 
+    SCORE_COLD, SCORE_WARM, SCORE_HOT = "cold", "warm", "hot"
+    ENGAGEMENT_CHOICES = [
+        (SCORE_COLD, "Cold"),
+        (SCORE_WARM, "Warm"),
+        (SCORE_HOT, "Hot"),
+    ]
+    total_opens = models.PositiveIntegerField(default=0)
+    total_clicks = models.PositiveIntegerField(default=0)
+    last_opened_at = models.DateTimeField(null=True, blank=True)
+    last_clicked_at = models.DateTimeField(null=True, blank=True)
+    engagement_score = models.CharField(max_length=10, choices=ENGAGEMENT_CHOICES, default=SCORE_COLD)
+
     class Meta:
         ordering = ["-created_at", "email"]
         unique_together = ("organization", "email")
         indexes = [
             models.Index(fields=["organization", "list_name"], name="mkt_lead_org_list_idx"),
             models.Index(fields=["organization", "last_send_status"], name="mkt_lead_org_st_idx"),
+            models.Index(fields=["organization", "engagement_score"], name="mkt_lead_org_eng_idx"),
         ]
 
     def __str__(self):
         return f"{self.organization.slug}: {self.email}"
+
+
+class CampaignTrackedLink(models.Model):
+    """Registered clickable target URL rewritten cleanly per campaign for click tracking + open-redirect protection."""
+
+    campaign = models.ForeignKey(MarketingCampaign, on_delete=models.CASCADE, related_name="tracked_links")
+    token = models.UUIDField(default=uuid.uuid4, unique=True, db_index=True)
+    original_url = models.URLField(max_length=1000)
+    label = models.CharField(max_length=200, blank=True)
+    total_clicks = models.PositiveIntegerField(default=0)
+    unique_clicks = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        unique_together = ("campaign", "original_url")
+        ordering = ["-total_clicks", "id"]
+
+    def __str__(self):
+        return f"Camp {self.campaign_id} -> {self.original_url[:60]}"
+
+
+class EmailTrackingEvent(models.Model):
+    """Immutable log of opens, link clicks, and unsubscribes per campaign recipient."""
+
+    OPEN, CLICK, UNSUBSCRIBE = "open", "click", "unsubscribe"
+    EVENT_CHOICES = [(OPEN, "Open"), (CLICK, "Click"), (UNSUBSCRIBE, "Unsubscribe")]
+
+    DEVICE_DESKTOP, DEVICE_MOBILE, DEVICE_PROXY, DEVICE_UNKNOWN = "desktop", "mobile", "proxy", "unknown"
+
+    campaign = models.ForeignKey(MarketingCampaign, on_delete=models.CASCADE, related_name="tracking_events")
+    recipient = models.ForeignKey(CampaignRecipient, on_delete=models.CASCADE, related_name="tracking_events")
+    tracked_link = models.ForeignKey(
+        CampaignTrackedLink, null=True, blank=True, on_delete=models.SET_NULL, related_name="events"
+    )
+    event_type = models.CharField(max_length=20, choices=EVENT_CHOICES)
+    device_type = models.CharField(max_length=20, default=DEVICE_UNKNOWN)
+    ip_hash = models.CharField(max_length=64, blank=True)
+    user_agent = models.CharField(max_length=255, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["campaign", "event_type", "-created_at"], name="mkt_evt_cmp_type_idx"),
+            models.Index(fields=["recipient", "event_type"], name="mkt_evt_rec_type_idx"),
+            models.Index(fields=["campaign", "created_at"], name="mkt_evt_cmp_dt_idx"),
+            models.Index(fields=["created_at", "event_type"], name="mkt_evt_dt_type_idx"),
+        ]
+
+
+class AutomationRule(AuditedModel):
+    """CRM-wide & Marketing auto-reply / follow-up rule scoped cleanly per organization."""
+
+    TRIGGER_PENDING_PAYMENT = "pending_payment"
+    TRIGGER_DELIVERABLE_OVERDUE = "deliverable_overdue"
+    TRIGGER_QUOTATION_FOLLOWUP = "quotation_followup"
+    TRIGGER_ORDER_READY = "order_ready"
+    TRIGGER_ORDER_DELIVERED = "order_delivered"
+    TRIGGER_CLIENT_ORDER_RECEIVED = "client_order_received"
+    TRIGGER_QUOTE_ACCEPTED = "quote_accepted"
+    TRIGGER_MARKETING_HIGH_INTENT = "marketing_high_intent"
+    TRIGGER_WHATSAPP_KEYWORD = "whatsapp_inbound_keyword"
+    TRIGGER_INBOX_AUTO_REPLY = "inbox_auto_reply"
+
+    TRIGGER_CHOICES = [
+        (TRIGGER_PENDING_PAYMENT, "Pending Payment Reminder"),
+        (TRIGGER_DELIVERABLE_OVERDUE, "Deliverables Due / Overdue Reminder"),
+        (TRIGGER_QUOTATION_FOLLOWUP, "Quotation Follow-Up Reminder"),
+        (TRIGGER_ORDER_READY, "Order Ready Notification / Auto-Reply"),
+        (TRIGGER_ORDER_DELIVERED, "Order Delivered Thank-You / Auto-Reply"),
+        (TRIGGER_CLIENT_ORDER_RECEIVED, "Client Order Request Confirmation"),
+        (TRIGGER_QUOTE_ACCEPTED, "Quotation Accepted Confirmation"),
+        (TRIGGER_MARKETING_HIGH_INTENT, "Marketing High-Intent Open/Click Follow-Up"),
+        (TRIGGER_WHATSAPP_KEYWORD, "WhatsApp Incoming Auto-Reply"),
+        (TRIGGER_INBOX_AUTO_REPLY, "Portal Inbox Unanswered Auto-Reply"),
+    ]
+
+    organization = models.ForeignKey(
+        "organizations.Organization",
+        on_delete=models.CASCADE,
+        related_name="automation_rules",
+    )
+    name = models.CharField(max_length=180)
+    description = models.CharField(max_length=300, blank=True)
+    is_active = models.BooleanField(default=True)
+    trigger_type = models.CharField(max_length=40, choices=TRIGGER_CHOICES)
+
+    send_email = models.BooleanField(default=True)
+    send_whatsapp = models.BooleanField(default=True)
+    send_portal_inbox = models.BooleanField(default=False)
+    notify_admin = models.BooleanField(default=False)
+
+    email_template = models.ForeignKey(
+        EmailTemplate,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="automation_rules",
+    )
+    email_subject = models.CharField(max_length=255, blank=True)
+    email_body = models.TextField(blank=True)
+
+    whatsapp_message = models.TextField(blank=True)
+    whatsapp_meta_template_name = models.CharField(max_length=120, blank=True)
+
+    conditions = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="e.g. {trigger_delay_days, repeat_interval_days, max_attempts, min_due_amount, min_opens, keywords, respect_business_hours}",
+    )
+
+    class Meta:
+        ordering = ["-is_active", "trigger_type", "name"]
+        indexes = [
+            models.Index(fields=["organization", "trigger_type", "is_active"], name="mkt_rule_org_trg_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.organization.slug}: {self.name} ({self.trigger_type})"
+
+
+class AutomationExecutionLog(models.Model):
+    """Idempotency ledger + audit log preventing duplicate reminders & showing dispatch status."""
+
+    STATUS_SENT, STATUS_QUEUED_MANUAL, STATUS_FAILED, STATUS_SKIPPED = (
+        "sent",
+        "queued_manual",
+        "failed",
+        "skipped",
+    )
+    STATUS_CHOICES = [
+        (STATUS_SENT, "Sent Automatically"),
+        (STATUS_QUEUED_MANUAL, "Queued (1-Click WhatsApp)"),
+        (STATUS_FAILED, "Failed"),
+        (STATUS_SKIPPED, "Skipped"),
+    ]
+
+    organization = models.ForeignKey(
+        "organizations.Organization",
+        on_delete=models.CASCADE,
+        related_name="automation_logs",
+    )
+    rule = models.ForeignKey(
+        AutomationRule,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="execution_logs",
+    )
+    trigger_type = models.CharField(max_length=40)
+    channel = models.CharField(max_length=20)
+    target_type = models.CharField(max_length=30)
+    target_id = models.PositiveIntegerField()
+    recipient = models.CharField(max_length=200)
+    attempt_number = models.PositiveIntegerField(default=1)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_SENT)
+    provider_message_id = models.CharField(max_length=160, blank=True)
+    rendered_preview = models.TextField(blank=True)
+    whatsapp_launch_url = models.TextField(blank=True)
+    error_message = models.TextField(blank=True)
+    next_eligible_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["organization", "-created_at"], name="mkt_auto_org_dt_idx"),
+            models.Index(
+                fields=["rule", "channel", "target_type", "target_id"],
+                name="mkt_auto_idemp_idx",
+            ),
+            models.Index(
+                fields=["organization", "created_at", "channel"],
+                name="mkt_auto_org_dt_ch_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.channel}:{self.recipient} [{self.status}]"
