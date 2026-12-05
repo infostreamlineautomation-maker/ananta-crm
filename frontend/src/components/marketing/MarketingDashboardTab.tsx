@@ -14,7 +14,6 @@ import {
   Mail,
   MessageSquare,
   MousePointerClick,
-  RefreshCw,
   Send,
   Zap,
 } from "lucide-react";
@@ -23,6 +22,7 @@ import { MarketingCampaign, MarketingDashboardResponse } from "@/lib/types";
 import { usePersistentState } from "@/lib/usePersistentState";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
+import { Pagination } from "@/components/ui/Pagination";
 import { useToast } from "@/components/ui/Toast";
 import { DatePresets } from "@/components/charts/DatePresets";
 import { DonutChart } from "@/components/charts/DonutChart";
@@ -37,6 +37,7 @@ function getInitialMonthRange() {
 
 interface MarketingDashboardTabProps {
   orgName: string;
+  refreshSignal?: number;
   onNavigateTab: (tab: "send" | "leads" | "templates" | "campaigns" | "automations" | "suppressions") => void;
   onOpenCampaignAnalytics: (campaign: MarketingCampaign) => void;
   onOpenCampaignsTab?: () => void;
@@ -44,6 +45,7 @@ interface MarketingDashboardTabProps {
 
 export function MarketingDashboardTab({
   orgName,
+  refreshSignal = 0,
   onNavigateTab,
   onOpenCampaignAnalytics,
 }: MarketingDashboardTabProps) {
@@ -57,6 +59,9 @@ export function MarketingDashboardTab({
   const [donutView, setDonutView] = useState<"lead_temperature" | "devices" | "automation_channels">(
     "lead_temperature"
   );
+  const [topCampaignsPage, setTopCampaignsPage] = useState(1);
+  const [hotLeadsPage, setHotLeadsPage] = useState(1);
+  const [activityPage, setActivityPage] = useState(1);
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
@@ -64,6 +69,9 @@ export function MarketingDashboardTab({
       const qs = new URLSearchParams({ date_from: dateFrom, date_to: dateTo });
       const res = await apiFetch<MarketingDashboardResponse>(`/api/marketing/dashboard/?${qs.toString()}`);
       setData(res);
+      setTopCampaignsPage(1);
+      setHotLeadsPage(1);
+      setActivityPage(1);
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Could not load Marketing dashboard.");
     } finally {
@@ -73,7 +81,7 @@ export function MarketingDashboardTab({
 
   useEffect(() => {
     loadDashboard();
-  }, [loadDashboard]);
+  }, [loadDashboard, refreshSignal]);
 
   if (loading && !data) {
     return (
@@ -94,62 +102,21 @@ export function MarketingDashboardTab({
 
   const { system_health: health, kpis } = data;
   const maxFunnel = Math.max(1, ...data.engagement_funnel.map((s) => s.count));
+  const pagedTopCampaigns = data.top_campaigns.slice((topCampaignsPage - 1) * 5, topCampaignsPage * 5);
+  const pagedHotLeads = data.hot_leads.slice((hotLeadsPage - 1) * 5, hotLeadsPage * 5);
+  const pagedRecentActivity = data.recent_activity.slice((activityPage - 1) * 8, activityPage * 8);
 
   return (
     <div className="flex flex-col gap-5">
-      {/* Top Toolbar: Readiness Pills + Date Presets */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span
-            className={clsx(
-              "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-semibold",
-              health.smtp_configured
-                ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                : "border-amber-200 bg-amber-50 text-amber-800"
-            )}
-          >
-            {health.smtp_configured ? <CheckCircle2 className="h-3.5 w-3.5" /> : <AlertTriangle className="h-3.5 w-3.5" />}
-            {health.smtp_configured ? "SMTP Connected" : "SMTP Not Configured"}
-          </span>
-
-          <button
-            type="button"
-            onClick={() => onNavigateTab("templates")}
-            className="inline-flex items-center gap-1.5 rounded-full border border-border bg-white px-2.5 py-1 font-semibold text-ink hover:bg-surface-hover cursor-pointer"
-          >
-            <span>Templates: {health.templates_count}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onNavigateTab("automations")}
-            className={clsx(
-              "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-semibold cursor-pointer",
-              health.automation_enabled
-                ? "border-blue-200 bg-blue-50 text-blue-700"
-                : "border-slate-200 bg-slate-100 text-slate-600"
-            )}
-          >
-            <Zap className="h-3.5 w-3.5" />
-            Auto-Replies: {health.automation_enabled ? `${health.active_rules_count} Active` : "Paused"}
-          </button>
-
-          <Link
-            href="/settings?tab=whatsapp"
-            className="inline-flex items-center gap-1.5 rounded-full border border-border bg-white px-2.5 py-1 font-semibold text-ink-muted hover:text-ink"
-          >
-            WA Mode:{" "}
-            <strong className="text-ink">
-              {health.whatsapp_provider === "meta_cloud"
-                ? "Meta Cloud API"
-                : health.whatsapp_provider === "custom_webhook"
-                  ? "Custom Webhook"
-                  : "1-Click Queue"}
-            </strong>
-          </Link>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
+      {/* Clean Unified Filter + Status Header Bar */}
+      <Card className="px-4 py-3 flex flex-col gap-3 border border-border">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
+          <div>
+            <h2 className="text-sm font-extrabold text-ink">Performance Overview</h2>
+            <p className="text-[11.5px] text-ink-muted">
+              Track delivery health, opens, link clicks &amp; auto-replies for {orgName}
+            </p>
+          </div>
           <DatePresets
             dateFrom={dateFrom}
             dateTo={dateTo}
@@ -158,11 +125,66 @@ export function MarketingDashboardTab({
               setDateTo(to);
             }}
           />
-          <Button type="button" variant="secondary" size="sm" onClick={loadDashboard} disabled={loading}>
-            <RefreshCw className={clsx("h-3.5 w-3.5", loading && "animate-spin")} />
-          </Button>
         </div>
-      </div>
+
+        <div className="border-t border-border/70 pt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={clsx(
+                "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11.5px] font-semibold whitespace-nowrap",
+                health.smtp_configured
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : "border-amber-200 bg-amber-50 text-amber-800"
+              )}
+            >
+              {health.smtp_configured ? <CheckCircle2 className="h-3.5 w-3.5" /> : <AlertTriangle className="h-3.5 w-3.5" />}
+              {health.smtp_configured ? "SMTP Connected" : "SMTP Not Configured"}
+            </span>
+
+            <button
+              type="button"
+              onClick={() => onNavigateTab("templates")}
+              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-white px-2.5 py-0.5 text-[11.5px] font-semibold text-ink hover:bg-surface-hover cursor-pointer whitespace-nowrap"
+            >
+              <span>Templates: {health.templates_count}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigateTab("automations")}
+              className={clsx(
+                "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11.5px] font-semibold cursor-pointer whitespace-nowrap",
+                health.automation_enabled
+                  ? "border-blue-200 bg-blue-50 text-blue-700"
+                  : "border-slate-200 bg-slate-100 text-slate-600"
+              )}
+            >
+              <Zap className="h-3 w-3" />
+              Auto-Replies: {health.automation_enabled ? `${health.active_rules_count} Active` : "Paused"}
+            </button>
+
+            <Link
+              href="/settings?tab=whatsapp"
+              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-white px-2.5 py-0.5 text-[11.5px] font-semibold text-ink-muted hover:text-ink whitespace-nowrap"
+            >
+              WA Mode:{" "}
+              <strong className="text-ink">
+                {health.whatsapp_provider === "meta_cloud"
+                  ? "Meta Cloud API"
+                  : health.whatsapp_provider === "custom_webhook"
+                    ? "Custom Webhook"
+                    : "1-Click Queue"}
+              </strong>
+            </Link>
+          </div>
+
+          {loading && (
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-ink-muted">
+              <Loader2 className="h-3 w-3 animate-spin text-primary-500" /> Updating...
+            </span>
+          )}
+        </div>
+      </Card>
 
       {/* Actionable Banner: 1-Click WhatsApp Reminders Waiting */}
       {health.pending_manual_wa_count > 0 && (
@@ -405,7 +427,7 @@ export function MarketingDashboardTab({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {data.top_campaigns.map((c) => (
+                  {pagedTopCampaigns.map((c) => (
                     <tr key={c.id} className="hover:bg-surface-hover/40">
                       <td className="px-4 py-2.5">
                         <p className="font-bold text-ink truncate max-w-[200px]">{c.name}</p>
@@ -436,6 +458,15 @@ export function MarketingDashboardTab({
                   ))}
                 </tbody>
               </table>
+              {data.top_campaigns.length > 5 && (
+                <Pagination
+                  count={data.top_campaigns.length}
+                  page={topCampaignsPage}
+                  pageSize={5}
+                  onPageChange={setTopCampaignsPage}
+                  itemName="campaigns"
+                />
+              )}
             </div>
           )}
         </Card>
@@ -466,8 +497,9 @@ export function MarketingDashboardTab({
               No hot/warm leads scored yet. Send tracked campaigns from Send Campaign or Leads Book!
             </div>
           ) : (
-            <div className="divide-y divide-border">
-              {data.hot_leads.map((lead) => {
+            <>
+              <div className="divide-y divide-border">
+                {pagedHotLeads.map((lead) => {
                 const digits = (lead.phone || "").replace(/[^\d]/g, "");
                 const waUrl = digits
                   ? `https://wa.me/${digits.length === 10 ? `91${digits}` : digits}?text=${encodeURIComponent(
@@ -521,7 +553,17 @@ export function MarketingDashboardTab({
                   </div>
                 );
               })}
-            </div>
+              </div>
+              {data.hot_leads.length > 5 && (
+                <Pagination
+                  count={data.hot_leads.length}
+                  page={hotLeadsPage}
+                  pageSize={5}
+                  onPageChange={setHotLeadsPage}
+                  itemName="leads"
+                />
+              )}
+            </>
           )}
         </Card>
 
@@ -541,42 +583,53 @@ export function MarketingDashboardTab({
               No recent tracking or auto-reply activity in this date range.
             </div>
           ) : (
-            <div className="divide-y divide-border max-h-[380px] overflow-y-auto">
-              {data.recent_activity.map((ev) => (
-                <div key={ev.id} className="px-4 py-2.5 flex items-start justify-between gap-2 text-xs">
-                  <div className="min-w-0">
-                    <p className="font-semibold text-ink truncate">
-                      <span
-                        className={clsx(
-                          "mr-1.5 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold uppercase",
-                          ev.kind === "tracking"
-                            ? ev.type === "click"
-                              ? "bg-blue-50 text-blue-700"
-                              : ev.type === "unsubscribe"
-                                ? "bg-amber-50 text-amber-800"
-                                : "bg-emerald-50 text-emerald-700"
-                            : "bg-purple-50 text-purple-700"
-                        )}
-                      >
-                        {ev.type}
-                      </span>
-                      {ev.title}
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-ink-faint truncate">
-                      {ev.subtitle} ({ev.device})
-                    </p>
+            <>
+              <div className="divide-y divide-border flex-1">
+                {pagedRecentActivity.map((ev) => (
+                  <div key={ev.id} className="px-4 py-2.5 flex items-start justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-ink truncate">
+                        <span
+                          className={clsx(
+                            "mr-1.5 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold uppercase",
+                            ev.kind === "tracking"
+                              ? ev.type === "click"
+                                ? "bg-blue-50 text-blue-700"
+                                : ev.type === "unsubscribe"
+                                  ? "bg-amber-50 text-amber-800"
+                                  : "bg-emerald-50 text-emerald-700"
+                              : "bg-purple-50 text-purple-700"
+                          )}
+                        >
+                          {ev.type}
+                        </span>
+                        {ev.title}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-ink-faint truncate">
+                        {ev.subtitle} ({ev.device})
+                      </p>
+                    </div>
+                    <span className="shrink-0 text-[10.5px] text-ink-faint whitespace-nowrap">
+                      {new Date(ev.created_at).toLocaleString("en-IN", {
+                        day: "numeric",
+                        month: "short",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
                   </div>
-                  <span className="shrink-0 text-[10.5px] text-ink-faint whitespace-nowrap">
-                    {new Date(ev.created_at).toLocaleString("en-IN", {
-                      day: "numeric",
-                      month: "short",
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </span>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+              {data.recent_activity.length > 8 && (
+                <Pagination
+                  count={data.recent_activity.length}
+                  page={activityPage}
+                  pageSize={8}
+                  onPageChange={setActivityPage}
+                  itemName="events"
+                />
+              )}
+            </>
           )}
         </Card>
       </div>

@@ -22,7 +22,15 @@ from django.utils.html import escape
 
 from apps.organizations.models import CommunicationLog
 
-from .models import CampaignRecipient, CampaignTrackedLink, MarketingCampaign, MarketingLead
+from .deliverability import classify_smtp_error, is_domain_or_role_blocked
+from .models import (
+    CampaignRecipient,
+    CampaignTrackedLink,
+    MarketingCampaign,
+    MarketingDomainBlock,
+    MarketingLead,
+    MarketingSuppression,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -224,6 +232,7 @@ def build_rfc_message(
     cc_emails: list[str] | None = None,
     attachment_name: str = "",
     attachment_bytes: bytes | None = None,
+    unsubscribe_url: str = "",
 ) -> MIMEMultipart:
     sender_domain = sender_email.split("@")[-1] if "@" in sender_email else "anantagraphics.com"
     msg = MIMEMultipart("mixed")
@@ -236,8 +245,10 @@ def build_rfc_message(
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid(domain=sender_domain)
-    msg["X-Mailer"] = "Ananta-CRM-Marketing/1.0"
     msg["MIME-Version"] = "1.0"
+    if unsubscribe_url:
+        msg["List-Unsubscribe"] = f"<{unsubscribe_url}>"
+        msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
 
     alt_part = MIMEMultipart("alternative")
     alt_part.attach(MIMEText(plain_content, "plain", "utf-8"))
@@ -353,7 +364,8 @@ def _run_campaign_worker(campaign_id: int) -> None:
             return
         org = campaign.organization
         template = campaign.template
-        if not template:
+        base_html = (campaign.html_snapshot or (template.html_content if template else "") or "").strip()
+        if not base_html:
             MarketingCampaign.objects.filter(id=campaign_id).update(
                 status=MarketingCampaign.STATUS_FAILED,
                 last_error="Associated HTML template was removed before dispatch.",
@@ -391,9 +403,14 @@ def _run_campaign_worker(campaign_id: int) -> None:
                 logger.warning("Could not read campaign %s attachment: %s", campaign_id, attach_err)
 
         delay_sec = max(0.0, float(campaign.delay_seconds or 0.0))
-        base_html = template.html_content
         has_placeholders = "{{" in base_html
         base_url = resolve_tracking_base_url(campaign=campaign)
+        suppressed_emails = set(
+            MarketingSuppression.objects.filter(organization=org).values_list("email", flat=True)
+        )
+        blocked_domains = set(
+            MarketingDomainBlock.objects.filter(organization=org).values_list("domain", flat=True)
+        )
         tracked_link_map = (
             prepare_tracked_campaign_links(campaign, base_html)
             if (campaign.track_clicks and base_url)
@@ -433,6 +450,26 @@ def _run_campaign_worker(campaign_id: int) -> None:
             if not rec:
                 continue
 
+            rec_email_clean = (rec.email or "").strip().lower()
+            if rec_email_clean in suppressed_emails:
+                CampaignRecipient.objects.filter(id=rec.id).update(
+                    status=CampaignRecipient.STATUS_SKIPPED,
+                    delivery_outcome=CampaignRecipient.OUTCOME_SUPPRESSED,
+                    error_message="Recipient is on Opt-Out / Suppression list.",
+                )
+                MarketingCampaign.objects.filter(id=campaign_id).update(skipped_count=F("skipped_count") + 1)
+                continue
+
+            dom_blocked, block_reason = is_domain_or_role_blocked(rec_email_clean, blocked_domains)
+            if dom_blocked:
+                CampaignRecipient.objects.filter(id=rec.id).update(
+                    status=CampaignRecipient.STATUS_SKIPPED,
+                    delivery_outcome=CampaignRecipient.OUTCOME_DOMAIN_BLOCKED,
+                    error_message=block_reason[:500],
+                )
+                MarketingCampaign.objects.filter(id=campaign_id).update(skipped_count=F("skipped_count") + 1)
+                continue
+
             rendered_html = (
                 render_personalized_html(
                     base_html,
@@ -452,6 +489,11 @@ def _run_campaign_worker(campaign_id: int) -> None:
                 tracked_link_map=tracked_link_map,
             )
 
+            unsub_url = (
+                f"{base_url}/api/marketing/t/u/{rec.tracking_token}/"
+                if (campaign.include_unsubscribe and base_url)
+                else ""
+            )
             msg = build_rfc_message(
                 sender_name=sender_name,
                 sender_email=sender_email,
@@ -463,6 +505,7 @@ def _run_campaign_worker(campaign_id: int) -> None:
                 cc_emails=cc_list,
                 attachment_name=attachment_name,
                 attachment_bytes=attachment_bytes,
+                unsubscribe_url=unsub_url,
             )
             envelope = [rec.email] + cc_list + bcc_list
 
@@ -474,8 +517,12 @@ def _run_campaign_worker(campaign_id: int) -> None:
                     _send_via_open_smtp(server, org, msg, envelope, sender_email)
 
                 now_ts = timezone.now()
+                msg_id_val = (msg["Message-ID"] or "")[:255]
                 CampaignRecipient.objects.filter(id=rec.id).update(
                     status=CampaignRecipient.STATUS_SENT,
+                    delivery_outcome=CampaignRecipient.OUTCOME_ACCEPTED,
+                    smtp_code="250",
+                    outbound_message_id=msg_id_val,
                     error_message="",
                     sent_at=now_ts,
                 )
@@ -486,6 +533,7 @@ def _run_campaign_worker(campaign_id: int) -> None:
                         last_sent_at=now_ts,
                         last_send_status=CampaignRecipient.STATUS_SENT,
                         last_send_error="",
+                        last_campaign_id=campaign_id,
                     )
                 if rec.client_id:
                     CommunicationLog.objects.create(
@@ -500,18 +548,35 @@ def _run_campaign_worker(campaign_id: int) -> None:
                     )
             except Exception as item_err:
                 err_txt = str(item_err)[:1000]
+                outcome, code = classify_smtp_error(item_err)
                 CampaignRecipient.objects.filter(id=rec.id).update(
                     status=CampaignRecipient.STATUS_FAILED,
+                    delivery_outcome=outcome,
+                    smtp_code=code,
                     error_message=err_txt,
                 )
-                MarketingCampaign.objects.filter(id=campaign_id).update(
-                    failed_count=F("failed_count") + 1,
-                    last_error=err_txt,
-                )
+                camp_upd = {
+                    "failed_count": F("failed_count") + 1,
+                    "last_error": err_txt,
+                }
+                if outcome == CampaignRecipient.OUTCOME_NOT_ALLOWED:
+                    camp_upd["policy_blocked_count"] = F("policy_blocked_count") + 1
+                elif outcome == CampaignRecipient.OUTCOME_SPAM_REJECTED:
+                    camp_upd["spam_rejected_count"] = F("spam_rejected_count") + 1
+                elif outcome in (CampaignRecipient.OUTCOME_BOUNCED_HARD, CampaignRecipient.OUTCOME_BOUNCED_SOFT):
+                    camp_upd["bounced_count"] = F("bounced_count") + 1
+                MarketingCampaign.objects.filter(id=campaign_id).update(**camp_upd)
+                if outcome == CampaignRecipient.OUTCOME_BOUNCED_HARD and rec_email_clean:
+                    MarketingSuppression.objects.get_or_create(
+                        organization=org,
+                        email=rec_email_clean,
+                        defaults={"reason": MarketingSuppression.REASON_BOUNCED, "notes": err_txt[:240]},
+                    )
                 if rec.lead_id:
                     MarketingLead.objects.filter(id=rec.lead_id).update(
                         last_send_status=CampaignRecipient.STATUS_FAILED,
                         last_send_error=err_txt,
+                        last_campaign_id=campaign_id,
                     )
                 if rec.client_id:
                     CommunicationLog.objects.create(
@@ -814,8 +879,10 @@ def send_single_lead_email(
     resolved_base = resolve_tracking_base_url(explicit_url=tracking_base_url)
     campaign = MarketingCampaign.objects.create(
         organization=org,
+        campaign_type=MarketingCampaign.TYPE_DIRECT,
         template=template,
         template_name_snapshot=template.name,
+        html_snapshot=template.html_content,
         name=f"Direct: {lead.name or lead.email}",
         subject=final_subject,
         reply_to=reply_to,
@@ -852,6 +919,11 @@ def send_single_lead_email(
         tracked_link_map=link_map,
     )
 
+    unsub_url = (
+        f"{resolved_base}/api/marketing/t/u/{rec.tracking_token}/"
+        if (campaign.include_unsubscribe and resolved_base)
+        else ""
+    )
     msg = build_rfc_message(
         sender_name=sender_name,
         sender_email=sender_email,
@@ -863,6 +935,7 @@ def send_single_lead_email(
         cc_emails=cc_list,
         attachment_name=attachment_name,
         attachment_bytes=attachment_bytes,
+        unsubscribe_url=unsub_url,
     )
     envelope = [lead.email] + cc_list
 
@@ -872,8 +945,11 @@ def send_single_lead_email(
         _send_via_open_smtp(server, org, msg, envelope, sender_email)
         done_ts = timezone.now()
         rec.status = CampaignRecipient.STATUS_SENT
+        rec.delivery_outcome = CampaignRecipient.OUTCOME_ACCEPTED
+        rec.smtp_code = "250"
+        rec.outbound_message_id = (msg["Message-ID"] or "")[:255]
         rec.sent_at = done_ts
-        rec.save(update_fields=["status", "sent_at"])
+        rec.save(update_fields=["status", "delivery_outcome", "smtp_code", "outbound_message_id", "sent_at"])
 
         campaign.status = MarketingCampaign.STATUS_COMPLETED
         campaign.sent_count = 1
@@ -885,23 +961,44 @@ def send_single_lead_email(
             last_sent_at=done_ts,
             last_send_status=CampaignRecipient.STATUS_SENT,
             last_send_error="",
+            last_campaign_id=campaign.id,
         )
         return campaign, True, f"Email sent to {lead.email}."
     except Exception as exc:
         err_txt = str(exc)[:1000]
+        outcome, code = classify_smtp_error(exc)
         rec.status = CampaignRecipient.STATUS_FAILED
+        rec.delivery_outcome = outcome
+        rec.smtp_code = code
         rec.error_message = err_txt
-        rec.save(update_fields=["status", "error_message"])
+        rec.save(update_fields=["status", "delivery_outcome", "smtp_code", "error_message"])
 
         campaign.status = MarketingCampaign.STATUS_FAILED
         campaign.failed_count = 1
         campaign.last_error = err_txt
         campaign.completed_at = timezone.now()
-        campaign.save(update_fields=["status", "failed_count", "last_error", "completed_at"])
+        if outcome == CampaignRecipient.OUTCOME_NOT_ALLOWED:
+            campaign.policy_blocked_count = 1
+        elif outcome == CampaignRecipient.OUTCOME_SPAM_REJECTED:
+            campaign.spam_rejected_count = 1
+        elif outcome in (CampaignRecipient.OUTCOME_BOUNCED_HARD, CampaignRecipient.OUTCOME_BOUNCED_SOFT):
+            campaign.bounced_count = 1
+        campaign.save(
+            update_fields=[
+                "status",
+                "failed_count",
+                "last_error",
+                "completed_at",
+                "policy_blocked_count",
+                "spam_rejected_count",
+                "bounced_count",
+            ]
+        )
 
         MarketingLead.objects.filter(id=lead.id).update(
             last_send_status=CampaignRecipient.STATUS_FAILED,
             last_send_error=err_txt,
+            last_campaign_id=campaign.id,
         )
         return campaign, False, err_txt
     finally:

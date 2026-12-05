@@ -30,6 +30,7 @@ import {
 } from "@/lib/types";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
+import { Pagination } from "@/components/ui/Pagination";
 import { useToast } from "@/components/ui/Toast";
 
 const TRIGGER_OPTIONS: { value: AutomationTriggerType; label: string; group: string }[] = [
@@ -61,6 +62,7 @@ const TAG_CHIPS = [
 
 interface AutomationsTabProps {
   orgName: string;
+  refreshSignal?: number;
   templates: MarketingTemplate[];
   canAdd: boolean;
   canEdit: boolean;
@@ -70,6 +72,7 @@ interface AutomationsTabProps {
 
 export function AutomationsTab({
   orgName,
+  refreshSignal = 0,
   templates,
   canAdd,
   canEdit,
@@ -80,9 +83,15 @@ export function AutomationsTab({
 
   const [subTab, setSubTab] = useState<"rules" | "wa_queue" | "logs">("rules");
   const [rules, setRules] = useState<AutomationRuleItem[]>([]);
+  const [rulesPage, setRulesPage] = useState(1);
+  const [rulesTotal, setRulesTotal] = useState(0);
   const [presets, setPresets] = useState<AutomationPresetItem[]>([]);
   const [logs, setLogs] = useState<AutomationExecutionLogItem[]>([]);
+  const [logsPage, setLogsPage] = useState(1);
+  const [logsTotal, setLogsTotal] = useState(0);
   const [waQueue, setWaQueue] = useState<AutomationExecutionLogItem[]>([]);
+  const [waPage, setWaPage] = useState(1);
+  const [waTotal, setWaTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [runningNow, setRunningNow] = useState(false);
 
@@ -129,28 +138,41 @@ export function AutomationsTab({
     setLoading(true);
     try {
       const [rulesRes, presetsRes, queueRes, logsRes] = await Promise.all([
-        apiFetch<Paginated<AutomationRuleItem> | AutomationRuleItem[]>("/api/marketing/automations/?page_size=100"),
+        apiFetch<Paginated<AutomationRuleItem> | AutomationRuleItem[]>(
+          `/api/marketing/automations/?page=${rulesPage}&page_size=20`
+        ),
         apiFetch<{ presets: AutomationPresetItem[] }>("/api/marketing/automations/starter-presets/"),
-        apiFetch<AutomationExecutionLogItem[]>("/api/marketing/automations/logs/?status=queued_manual&channel=whatsapp"),
-        apiFetch<AutomationExecutionLogItem[]>(
-          `/api/marketing/automations/logs/?status=${encodeURIComponent(logStatusFilter)}&channel=${encodeURIComponent(logChannelFilter)}`
+        apiFetch<Paginated<AutomationExecutionLogItem> | AutomationExecutionLogItem[]>(
+          `/api/marketing/automations/logs/?status=queued_manual&channel=whatsapp&page=${waPage}&page_size=20`
+        ),
+        apiFetch<Paginated<AutomationExecutionLogItem> | AutomationExecutionLogItem[]>(
+          `/api/marketing/automations/logs/?status=${encodeURIComponent(logStatusFilter)}&channel=${encodeURIComponent(logChannelFilter)}&page=${logsPage}&page_size=20`
         ),
       ]);
       const ruleList = Array.isArray(rulesRes) ? rulesRes : rulesRes.results || [];
       setRules(ruleList);
+      setRulesTotal(Array.isArray(rulesRes) ? ruleList.length : rulesRes.count ?? ruleList.length);
       setPresets(presetsRes.presets || []);
-      setWaQueue(queueRes || []);
-      setLogs(logsRes || []);
+      const qList = Array.isArray(queueRes) ? queueRes : queueRes.results || [];
+      setWaQueue(qList);
+      setWaTotal(Array.isArray(queueRes) ? qList.length : queueRes.count ?? qList.length);
+      const lList = Array.isArray(logsRes) ? logsRes : logsRes.results || [];
+      setLogs(lList);
+      setLogsTotal(Array.isArray(logsRes) ? lList.length : logsRes.count ?? lList.length);
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Could not load automation rules.");
     } finally {
       setLoading(false);
     }
-  }, [logStatusFilter, logChannelFilter, toast]);
+  }, [rulesPage, waPage, logsPage, logStatusFilter, logChannelFilter, toast]);
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (refreshSignal > 0) loadAll();
+  }, [refreshSignal, loadAll]);
 
   function openNewRuleModal() {
     setEditingRule(null);
@@ -421,9 +443,9 @@ export function AutomationsTab({
       {/* Sub-tabs */}
       <div className="flex flex-wrap items-center gap-2">
         {[
-          { key: "rules" as const, label: `Automation Rules (${rules.length})` },
-          { key: "wa_queue" as const, label: `1-Click WhatsApp Queue (${waQueue.length})` },
-          { key: "logs" as const, label: `Execution History (${logs.length})` },
+          { key: "rules" as const, label: `Automation Rules (${rulesTotal})` },
+          { key: "wa_queue" as const, label: `1-Click WhatsApp Queue (${waTotal})` },
+          { key: "logs" as const, label: `Execution History (${logsTotal})` },
         ].map((t) => (
           <button
             key={t.key}
@@ -607,6 +629,13 @@ export function AutomationsTab({
                 ))}
               </div>
             )}
+            <Pagination
+              count={rulesTotal}
+              page={rulesPage}
+              pageSize={20}
+              onPageChange={setRulesPage}
+              itemName="rules"
+            />
           </Card>
         </>
       )}
@@ -665,6 +694,13 @@ export function AutomationsTab({
               ))}
             </div>
           )}
+          <Pagination
+            count={waTotal}
+            page={waPage}
+            pageSize={20}
+            onPageChange={setWaPage}
+            itemName="reminders"
+          />
         </Card>
       )}
 
@@ -675,7 +711,10 @@ export function AutomationsTab({
             <div className="flex flex-wrap items-center gap-2">
               <select
                 value={logChannelFilter}
-                onChange={(e) => setLogChannelFilter(e.target.value)}
+                onChange={(e) => {
+                  setLogChannelFilter(e.target.value);
+                  setLogsPage(1);
+                }}
                 className="h-8 rounded-lg border border-border bg-white px-2.5 text-xs font-semibold text-ink"
               >
                 <option value="">All Channels</option>
@@ -685,7 +724,10 @@ export function AutomationsTab({
               </select>
               <select
                 value={logStatusFilter}
-                onChange={(e) => setLogStatusFilter(e.target.value)}
+                onChange={(e) => {
+                  setLogStatusFilter(e.target.value);
+                  setLogsPage(1);
+                }}
                 className="h-8 rounded-lg border border-border bg-white px-2.5 text-xs font-semibold text-ink"
               >
                 <option value="">All Statuses</option>
@@ -758,6 +800,13 @@ export function AutomationsTab({
               </table>
             </div>
           )}
+          <Pagination
+            count={logsTotal}
+            page={logsPage}
+            pageSize={20}
+            onPageChange={setLogsPage}
+            itemName="logs"
+          />
         </Card>
       )}
 

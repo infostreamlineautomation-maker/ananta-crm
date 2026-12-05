@@ -77,6 +77,7 @@ def settings_view(request):
             for sensitive_key in [
                 "smtp_host", "smtp_port", "smtp_user", "smtp_password",
                 "smtp_use_tls", "smtp_use_ssl", "smtp_from_email", "smtp_from_name",
+                "imap_host", "imap_port", "imap_user", "imap_password", "imap_use_ssl",
                 "notify_admin_email",
                 "whatsapp_access_token", "whatsapp_custom_api_key", "whatsapp_webhook_verify_token",
             ]:

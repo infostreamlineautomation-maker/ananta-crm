@@ -7,7 +7,9 @@ router = DefaultRouter()
 router.register("marketing/templates", views.EmailTemplateViewSet, basename="marketing-template")
 router.register("marketing/campaigns", views.MarketingCampaignViewSet, basename="marketing-campaign")
 router.register("marketing/leads", views.MarketingLeadViewSet, basename="marketing-lead")
+router.register("marketing/lead-groups", views.MarketingLeadGroupViewSet, basename="marketing-lead-group")
 router.register("marketing/suppressions", views.MarketingSuppressionViewSet, basename="marketing-suppression")
+router.register("marketing/domain-blocks", views.MarketingDomainBlockViewSet, basename="marketing-domain-block")
 router.register("marketing/automations", views.AutomationRuleViewSet, basename="marketing-automation")
 
 urlpatterns = [

@@ -7,12 +7,17 @@ import {
   AlertTriangle,
   Ban,
   BarChart3,
+  Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Copy,
   Download,
   Eye,
   FileCode2,
   FileSpreadsheet,
   History,
+  Layers,
   LayoutDashboard,
   Loader2,
   Mail,
@@ -26,6 +31,7 @@ import {
   Search,
   Send,
   Settings,
+  ShieldAlert,
   Smartphone,
   Star,
   Trash2,
@@ -39,9 +45,9 @@ import { useAuth } from "@/lib/auth-context";
 import { useOrganization } from "@/lib/organization-context";
 import { MODULES } from "@/lib/modules";
 import {
-  CampaignAnalyticsResponse,
-  CampaignRecipientItem,
+  DnsCheckResponse,
   MarketingCampaign,
+  MarketingDomainBlockItem,
   MarketingLeadItem,
   MarketingSuppressionItem,
   MarketingTemplate,
@@ -49,10 +55,13 @@ import {
 } from "@/lib/types";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
+import { Pagination } from "@/components/ui/Pagination";
 import { useToast } from "@/components/ui/Toast";
 import { LeadsBookTab } from "@/components/marketing/LeadsBookTab";
 import { AutomationsTab } from "@/components/marketing/AutomationsTab";
 import { MarketingDashboardTab } from "@/components/marketing/MarketingDashboardTab";
+import { CampaignAnalyticsModal } from "@/components/marketing/CampaignAnalyticsModal";
+import { CampaignRerunModal } from "@/components/marketing/CampaignRerunModal";
 
 type TabKey = "dashboard" | "send" | "leads" | "templates" | "campaigns" | "automations" | "suppressions";
 
@@ -74,10 +83,26 @@ export default function MarketingPage() {
   const [workspace, setWorkspace] = useState<MarketingWorkspace | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
 
-  // Campaign list & suppressions
+  // Campaign list, filters & suppressions (all paginated)
   const [campaigns, setCampaigns] = useState<MarketingCampaign[]>([]);
+  const [campaignPage, setCampaignPage] = useState(1);
+  const [campaignTotalCount, setCampaignTotalCount] = useState(0);
+  const [campaignTypeFilter, setCampaignTypeFilter] = useState<"bulk" | "scheduled" | "all">("bulk");
+  const [campaignSearch, setCampaignSearch] = useState("");
+  const [templatesRows, setTemplatesRows] = useState<MarketingTemplate[]>([]);
+  const [tplPage, setTplPage] = useState(1);
+  const [tplTotalCount, setTplTotalCount] = useState(0);
+  const [tplSearch, setTplSearch] = useState("");
   const [suppressions, setSuppressions] = useState<MarketingSuppressionItem[]>([]);
+  const [supPage, setSupPage] = useState(1);
+  const [supTotalCount, setSupTotalCount] = useState(0);
+  const [supSearch, setSupSearch] = useState("");
+  const [blockedDomains, setBlockedDomains] = useState<MarketingDomainBlockItem[]>([]);
+  const [blockPage, setBlockPage] = useState(1);
+  const [blockTotalCount, setBlockTotalCount] = useState(0);
+  const [blockSearch, setBlockSearch] = useState("");
 
   // Composer state
   const [selectedTemplateId, setSelectedTemplateId] = useState<number | null>(null);
@@ -88,23 +113,21 @@ export default function MarketingPage() {
   const [bccEmails, setBccEmails] = useState("");
   const [disableCc, setDisableCc] = useState(true);
   const [delaySeconds, setDelaySeconds] = useState("2.0");
+  const [showAdvancedDelivery, setShowAdvancedDelivery] = useState(false);
   const [trackOpens, setTrackOpens] = useState(true);
   const [trackClicks, setTrackClicks] = useState(true);
   const [includeUnsubscribe, setIncludeUnsubscribe] = useState(true);
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
+  const [scheduleSend, setScheduleSend] = useState(false);
+  const [scheduledFor, setScheduledFor] = useState("");
 
   // Recipients builder
   const [selectedClientIds, setSelectedClientIds] = useState<number[]>([]);
   const [selectedGroupIds, setSelectedGroupIds] = useState<number[]>([]);
+  const [selectedLeadGroupIds, setSelectedLeadGroupIds] = useState<number[]>([]);
   const [clientSearch, setClientSearch] = useState("");
+  const [clientPickerPage, setClientPickerPage] = useState(1);
   const [manualEmails, setManualEmails] = useState("");
-  const [csvFile, setCsvFile] = useState<File | null>(null);
-  const [csvPreview, setCsvPreview] = useState<{
-    valid_count: number;
-    suppressed_skipped: number;
-    invalid_count: number;
-    recipients: { email: string }[];
-  } | null>(null);
 
   // Excel Leads Book target inside Send Campaign
   const [leadTargetMode, setLeadTargetMode] = useState<"none" | "selected" | "all" | "filtered">("none");
@@ -135,31 +158,32 @@ export default function MarketingPage() {
   const [savingTpl, setSavingTpl] = useState(false);
   const [previewModalTpl, setPreviewModalTpl] = useState<MarketingTemplate | null>(null);
 
-  // Recipient logs modal
-  const [logCampaign, setLogCampaign] = useState<MarketingCampaign | null>(null);
-  const [logRecipients, setLogRecipients] = useState<CampaignRecipientItem[]>([]);
-  const [logLoading, setLogLoading] = useState(false);
-
-  // Campaign Analytics modal
+  // Campaign Analytics & Re-Run modals
   const [analyticsCampaign, setAnalyticsCampaign] = useState<MarketingCampaign | null>(null);
-  const [analyticsData, setAnalyticsData] = useState<CampaignAnalyticsResponse | null>(null);
-  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [rerunCampaign, setRerunCampaign] = useState<MarketingCampaign | null>(null);
+  const [rerunSegment, setRerunSegment] = useState("unopened");
+  const [dnsChecking, setDnsChecking] = useState(false);
+  const [dnsResult, setDnsResult] = useState<DnsCheckResponse | null>(null);
 
   // Selected contacts inspector modal (Eye button) + manual exclusions
   const [recipientsModalOpen, setRecipientsModalOpen] = useState(false);
   const [recipientsModalSearch, setRecipientsModalSearch] = useState("");
+  const [recipientsModalPage, setRecipientsModalPage] = useState(1);
   const [scopeLeadsPreview, setScopeLeadsPreview] = useState<MarketingLeadItem[]>([]);
+  const [groupLeadsPreview, setGroupLeadsPreview] = useState<MarketingLeadItem[]>([]);
   const [scopeLeadsLoading, setScopeLeadsLoading] = useState(false);
   const [excludedEmails, setExcludedEmails] = useState<string[]>([]);
   const [showExcludedInModal, setShowExcludedInModal] = useState(false);
 
-  // Suppression quick add
+  // Suppression & Blocked Domains quick add
   const [newSuppressEmail, setNewSuppressEmail] = useState("");
   const [newSuppressReason, setNewSuppressReason] = useState<"manual" | "unsubscribed" | "bounced">("manual");
   const [newSuppressNotes, setNewSuppressNotes] = useState("");
+  const [newBlockDomain, setNewBlockDomain] = useState("");
+  const [newBlockReason, setNewBlockReason] = useState<"policy_not_allowed" | "spam_risk" | "internal_domain" | "manual">("policy_not_allowed");
+  const [newBlockNotes, setNewBlockNotes] = useState("");
 
   const attachInputRef = useRef<HTMLInputElement>(null);
-  const csvInputRef = useRef<HTMLInputElement>(null);
 
   const canView = !isClientUser && (Boolean(user?.is_superuser) || can(MODULES.MARKETING, "view"));
   const canAdd = Boolean(user?.is_superuser) || can(MODULES.MARKETING, "add");
@@ -194,19 +218,56 @@ export default function MarketingPage() {
 
   const loadCampaigns = useCallback(async () => {
     try {
-      const res = await apiFetch<Paginated<MarketingCampaign>>("/api/marketing/campaigns/?page_size=50");
+      const qs = new URLSearchParams({ page: String(campaignPage), page_size: "20" });
+      if (campaignTypeFilter === "bulk") qs.set("exclude_direct", "1");
+      if (campaignTypeFilter === "scheduled") qs.set("status", "scheduled");
+      if (campaignSearch.trim()) qs.set("search", campaignSearch.trim());
+      const res = await apiFetch<Paginated<MarketingCampaign>>(`/api/marketing/campaigns/?${qs.toString()}`);
       setCampaigns(res.results || []);
+      setCampaignTotalCount(res.count ?? (res.results || []).length);
     } catch {}
-  }, []);
+  }, [campaignPage, campaignTypeFilter, campaignSearch]);
+
+  const loadTemplatesPage = useCallback(async () => {
+    try {
+      const qs = new URLSearchParams({ page: String(tplPage), page_size: "12" });
+      if (tplSearch.trim()) qs.set("search", tplSearch.trim());
+      const res = await apiFetch<Paginated<MarketingTemplate> | MarketingTemplate[]>(
+        `/api/marketing/templates/?${qs.toString()}`
+      );
+      if (Array.isArray(res)) {
+        setTemplatesRows(res);
+        setTplTotalCount(res.length);
+      } else {
+        setTemplatesRows(res.results || []);
+        setTplTotalCount(res.count ?? (res.results || []).length);
+      }
+    } catch {}
+  }, [tplPage, tplSearch]);
 
   const loadSuppressions = useCallback(async () => {
     try {
-      const res = await apiFetch<Paginated<MarketingSuppressionItem>>(
-        "/api/marketing/suppressions/?page_size=100"
-      );
-      setSuppressions(res.results || []);
+      const supQs = new URLSearchParams({ page: String(supPage), page_size: "20" });
+      if (supSearch.trim()) supQs.set("search", supSearch.trim());
+      const blkQs = new URLSearchParams({ page: String(blockPage), page_size: "20" });
+      if (blockSearch.trim()) blkQs.set("search", blockSearch.trim());
+      const [supRes, domRes] = await Promise.all([
+        apiFetch<Paginated<MarketingSuppressionItem>>(`/api/marketing/suppressions/?${supQs.toString()}`),
+        apiFetch<Paginated<MarketingDomainBlockItem> | MarketingDomainBlockItem[]>(
+          `/api/marketing/domain-blocks/?${blkQs.toString()}`
+        ),
+      ]);
+      setSuppressions(supRes.results || []);
+      setSupTotalCount(supRes.count ?? (supRes.results || []).length);
+      if (Array.isArray(domRes)) {
+        setBlockedDomains(domRes);
+        setBlockTotalCount(domRes.length);
+      } else {
+        setBlockedDomains(domRes.results || []);
+        setBlockTotalCount(domRes.count ?? (domRes.results || []).length);
+      }
     } catch {}
-  }, []);
+  }, [supPage, supSearch, blockPage, blockSearch]);
 
   useEffect(() => {
     if (!canView) {
@@ -215,10 +276,15 @@ export default function MarketingPage() {
     }
     setSubject("");
     setSmtpResult(null);
+    setCampaignPage(1);
+    setTplPage(1);
+    setSupPage(1);
+    setBlockPage(1);
     loadWorkspace();
     loadCampaigns();
+    loadTemplatesPage();
     loadSuppressions();
-  }, [canView, activeOrganization?.id, loadWorkspace, loadCampaigns, loadSuppressions]);
+  }, [canView, activeOrganization?.id, loadWorkspace, loadCampaigns, loadTemplatesPage, loadSuppressions]);
 
   // Strict zero-lag polling: ONLY runs on `/marketing` while a campaign is actively "sending" AND tab is visible
   const hasSendingCampaign = useMemo(
@@ -292,48 +358,75 @@ export default function MarketingPage() {
     } else if (leadTargetMode === "filtered") {
       leadsBookCount = leadFilterConfig.estimatedCount;
     }
-    const rawTotal = idSet.size + leadsBookCount + (csvPreview?.valid_count || 0) + manualEmailsCount;
+    let leadGroupsCount = 0;
+    for (const lgid of selectedLeadGroupIds) {
+      const lg = workspace?.lead_groups?.find((x) => x.id === lgid);
+      if (lg) leadGroupsCount += lg.leads_count || 0;
+    }
+    const rawTotal = idSet.size + leadsBookCount + leadGroupsCount + manualEmailsCount;
     return Math.max(0, rawTotal - excludedEmails.length);
   }, [
     selectedClientIds,
     selectedGroupIds,
+    selectedLeadGroupIds,
     workspace?.client_groups,
+    workspace?.lead_groups,
     workspace?.leads_count,
     leadTargetMode,
     selectedBookLeads.length,
     leadFilterConfig.estimatedCount,
-    csvPreview,
     manualEmailsCount,
     excludedEmails.length,
   ]);
 
   const openRecipientsPreview = useCallback(async () => {
     setRecipientsModalSearch("");
+    setRecipientsModalPage(1);
     setShowExcludedInModal(false);
     setRecipientsModalOpen(true);
-    if (leadTargetMode === "all" || leadTargetMode === "filtered") {
+    const shouldFetchScope = leadTargetMode === "all" || leadTargetMode === "filtered";
+    const shouldFetchLeadGroups = selectedLeadGroupIds.length > 0;
+    if (shouldFetchScope || shouldFetchLeadGroups) {
       setScopeLeadsLoading(true);
       try {
-        const params = new URLSearchParams();
-        params.set("page_size", "500");
-        if (leadTargetMode === "filtered") {
-          if (leadFilterConfig.listName) params.set("list_name", leadFilterConfig.listName);
-          if (leadFilterConfig.sendStatus) params.set("send_status", leadFilterConfig.sendStatus);
-          if (leadFilterConfig.search) params.set("search", leadFilterConfig.search);
+        const tasks: Promise<void>[] = [];
+        if (shouldFetchScope) {
+          const params = new URLSearchParams({ page_size: "200" });
+          if (leadTargetMode === "filtered") {
+            if (leadFilterConfig.listName) params.set("list_name", leadFilterConfig.listName);
+            if (leadFilterConfig.sendStatus) params.set("send_status", leadFilterConfig.sendStatus);
+            if (leadFilterConfig.search) params.set("search", leadFilterConfig.search);
+          }
+          tasks.push(
+            apiFetch<Paginated<MarketingLeadItem>>(`/api/marketing/leads/?${params.toString()}`)
+              .then((res) => setScopeLeadsPreview(res.results || []))
+              .catch(() => setScopeLeadsPreview([]))
+          );
+        } else {
+          setScopeLeadsPreview([]);
         }
-        const res = await apiFetch<Paginated<MarketingLeadItem>>(
-          `/api/marketing/leads/?${params.toString()}`
-        );
-        setScopeLeadsPreview(res.results || []);
-      } catch {
-        setScopeLeadsPreview([]);
+        if (shouldFetchLeadGroups) {
+          tasks.push(
+            Promise.all(
+              selectedLeadGroupIds.map((gid) =>
+                apiFetch<Paginated<MarketingLeadItem>>(`/api/marketing/leads/?lead_group=${gid}&page_size=200`)
+                  .then((r) => r.results || [])
+                  .catch(() => [])
+              )
+            ).then((lists) => setGroupLeadsPreview(lists.flat()))
+          );
+        } else {
+          setGroupLeadsPreview([]);
+        }
+        await Promise.all(tasks);
       } finally {
         setScopeLeadsLoading(false);
       }
     } else {
       setScopeLeadsPreview([]);
+      setGroupLeadsPreview([]);
     }
-  }, [leadTargetMode, leadFilterConfig]);
+  }, [leadTargetMode, leadFilterConfig, selectedLeadGroupIds]);
 
   const resolvedPreviewContacts = useMemo(() => {
     const items: {
@@ -371,6 +464,22 @@ export default function MarketingPage() {
       });
     }
 
+    for (const l of groupLeadsPreview) {
+      const em = l.email.toLowerCase();
+      if (seen.has(em)) continue;
+      seen.add(em);
+      items.push({
+        key: `lg-${l.id}`,
+        email: l.email,
+        name: l.name,
+        company: l.company_name,
+        phone: l.phone,
+        listName: "Lead Group",
+        source: "Excel Lead",
+        leadId: l.id,
+      });
+    }
+
     const clientIdSet = new Set(selectedClientIds);
     for (const gid of selectedGroupIds) {
       const g = workspace?.client_groups.find((x) => x.id === gid);
@@ -390,21 +499,6 @@ export default function MarketingPage() {
         listName: "CRM Clients",
         source: "CRM Client",
         clientId: c.id,
-      });
-    }
-
-    for (const r of csvPreview?.recipients || []) {
-      const em = r.email.toLowerCase();
-      if (seen.has(em)) continue;
-      seen.add(em);
-      items.push({
-        key: `csv-${em}`,
-        email: r.email,
-        name: "",
-        company: "",
-        phone: "",
-        listName: csvFile?.name || "CSV Upload",
-        source: "CSV File",
       });
     }
 
@@ -441,8 +535,6 @@ export default function MarketingPage() {
     selectedGroupIds,
     workspace?.client_groups,
     workspace?.clients,
-    csvPreview,
-    csvFile?.name,
     manualEmails,
     recipientsModalSearch,
   ]);
@@ -497,7 +589,7 @@ export default function MarketingPage() {
         toast.success("HTML template uploaded to email_templates.");
       }
       setTplModalOpen(false);
-      await loadWorkspace();
+      await Promise.all([loadWorkspace(), loadTemplatesPage()]);
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Could not save HTML template.");
     } finally {
@@ -509,7 +601,7 @@ export default function MarketingPage() {
     try {
       await apiFetch(`/api/marketing/templates/${tpl.id}/set-default/`, { method: "POST" });
       toast.success(`"${tpl.name}" set as default template.`);
-      await loadWorkspace();
+      await Promise.all([loadWorkspace(), loadTemplatesPage()]);
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Could not set default template.");
     }
@@ -520,7 +612,7 @@ export default function MarketingPage() {
     try {
       await apiFetch(`/api/marketing/templates/${tpl.id}/`, { method: "DELETE" });
       toast.success("Template deleted.");
-      await loadWorkspace();
+      await Promise.all([loadWorkspace(), loadTemplatesPage()]);
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Could not delete template.");
     }
@@ -569,34 +661,17 @@ export default function MarketingPage() {
     }
   }
 
-  async function handleCsvChange(file: File | null) {
-    setCsvFile(file);
-    setCsvPreview(null);
-    if (!file) return;
-    try {
-      const fd = new FormData();
-      fd.append("file", file);
-      const res = await apiFetch<{
-        valid_count: number;
-        suppressed_skipped: number;
-        invalid_count: number;
-        recipients: { email: string }[];
-      }>("/api/marketing/campaigns/parse-csv/", { method: "POST", body: fd });
-      setCsvPreview(res);
-      toast.success(`Parsed ${res.valid_count} valid email(s) from ${file.name}.`);
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Could not parse leads file.");
-      setCsvFile(null);
-    }
-  }
-
-  async function handleCreateCampaign(launchNow: boolean) {
+  async function handleCreateCampaign(launchNow: boolean, isScheduled = false) {
     if (!activeTemplate) {
       toast.error("Please add a template first.");
       return;
     }
     if (estimatedRecipientsCount === 0) {
-      toast.error("Select CRM clients, upload a CSV/TXT file, or enter recipient emails.");
+      toast.error("Select Lead Groups, Leads Book contacts, CRM clients, or enter recipient emails.");
+      return;
+    }
+    if (isScheduled && !scheduledFor) {
+      toast.error("Please select a date & time to schedule this campaign.");
       return;
     }
     if (
@@ -624,6 +699,12 @@ export default function MarketingPage() {
       fd.append("track_clicks", String(trackClicks));
       fd.append("include_unsubscribe", String(includeUnsubscribe));
       fd.append("launch_now", String(launchNow));
+      if (isScheduled && scheduledFor) {
+        fd.append("scheduled_for", new Date(scheduledFor).toISOString());
+      }
+      if (selectedLeadGroupIds.length > 0) {
+        fd.append("lead_group_ids", JSON.stringify(selectedLeadGroupIds));
+      }
       if (leadTargetMode === "selected" && selectedBookLeads.length > 0) {
         fd.append("lead_ids", JSON.stringify(selectedBookLeads.map((l) => l.id)));
       } else if (leadTargetMode === "all") {
@@ -638,28 +719,33 @@ export default function MarketingPage() {
       if (selectedGroupIds.length > 0) fd.append("group_ids", JSON.stringify(selectedGroupIds));
       if (excludedEmails.length > 0) fd.append("excluded_emails", JSON.stringify(excludedEmails));
       if (manualEmails.trim()) fd.append("manual_emails", manualEmails);
-      if (csvFile) fd.append("leads_file", csvFile);
       if (attachmentFile) fd.append("attachment", attachmentFile);
 
-      await apiFetch<MarketingCampaign>("/api/marketing/campaigns/", {
-        method: "POST",
-        body: fd,
-      });
+      const res = await apiFetch<MarketingCampaign & { suppressed_skipped?: number; domain_blocked_skipped?: number }>(
+        "/api/marketing/campaigns/",
+        {
+          method: "POST",
+          body: fd,
+        }
+      );
 
       toast.success(
         launchNow
-          ? "Campaign queued and sending safely in the background!"
-          : "Campaign saved as draft."
+          ? `Campaign launched to ${res.total_recipients} contact(s)!`
+          : isScheduled
+            ? `Campaign scheduled for ${res.total_recipients} contact(s).`
+            : "Campaign saved as draft."
       );
       setCampaignName("");
       setManualEmails("");
       setSelectedClientIds([]);
       setSelectedGroupIds([]);
+      setSelectedLeadGroupIds([]);
       setLeadTargetMode("none");
       setSelectedBookLeads([]);
       setExcludedEmails([]);
-      setCsvFile(null);
-      setCsvPreview(null);
+      setScheduleSend(false);
+      setScheduledFor("");
       setAttachmentFile(null);
       await loadCampaigns();
       setTab("campaigns");
@@ -680,35 +766,115 @@ export default function MarketingPage() {
     }
   }
 
-  async function openRecipientLogs(camp: MarketingCampaign) {
-    setLogCampaign(camp);
-    setLogLoading(true);
+  function openCampaignAnalytics(camp: MarketingCampaign) {
+    setAnalyticsCampaign(camp);
+  }
+
+  function openRerunModal(camp: MarketingCampaign, defaultSeg = "unopened") {
+    setRerunSegment(defaultSeg);
+    setRerunCampaign(camp);
+  }
+
+  async function handleCloneIntoComposer(camp: MarketingCampaign) {
     try {
-      const res = await apiFetch<Paginated<CampaignRecipientItem>>(
-        `/api/marketing/campaigns/${camp.id}/recipients/?page_size=200`
-      );
-      setLogRecipients(res.results || []);
-    } catch {
-      setLogRecipients([]);
-    } finally {
-      setLogLoading(false);
+      const res = await apiFetch<{
+        name: string;
+        template: number | null;
+        subject: string;
+        reply_to: string;
+        cc_emails: string;
+        bcc_emails: string;
+        disable_cc: boolean;
+        delay_seconds: string;
+        track_opens: boolean;
+        track_clicks: boolean;
+        include_unsubscribe: boolean;
+        client_ids: number[];
+        lead_ids: number[];
+        manual_emails: string;
+      }>(`/api/marketing/campaigns/${camp.id}/clone-payload/`);
+
+      setCampaignName(res.name);
+      if (res.template) setSelectedTemplateId(res.template);
+      setSubject(res.subject);
+      setReplyTo(res.reply_to || "");
+      setCcEmails(res.cc_emails || "");
+      setBccEmails(res.bcc_emails || "");
+      setDisableCc(res.disable_cc);
+      setDelaySeconds(res.delay_seconds || "2.0");
+      setTrackOpens(res.track_opens);
+      setTrackClicks(res.track_clicks);
+      setIncludeUnsubscribe(res.include_unsubscribe);
+      setSelectedClientIds(res.client_ids || []);
+      setManualEmails(res.manual_emails || "");
+      if (res.lead_ids && res.lead_ids.length > 0) {
+        const leadsPage = await apiFetch<Paginated<MarketingLeadItem>>("/api/marketing/leads/?page_size=200");
+        const leadSet = new Set(res.lead_ids);
+        const matchedLeads = (leadsPage.results || []).filter((l) => leadSet.has(l.id));
+        if (matchedLeads.length > 0) {
+          setSelectedBookLeads(matchedLeads);
+          setLeadTargetMode("selected");
+        }
+      }
+      setTab("send");
+      toast.success(`Loaded "${camp.name}" into Send Campaign composer.`);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not load campaign into composer.");
     }
   }
 
-  async function openCampaignAnalytics(camp: MarketingCampaign) {
-    setAnalyticsCampaign(camp);
-    setAnalyticsData(null);
-    setAnalyticsLoading(true);
+  async function handleDeleteCampaign(camp: MarketingCampaign) {
+    if (!confirm(`Delete campaign "${camp.name}" and its tracking logs?`)) return;
     try {
-      const res = await apiFetch<CampaignAnalyticsResponse>(
-        `/api/marketing/campaigns/${camp.id}/analytics/`
-      );
-      setAnalyticsData(res);
+      await apiFetch(`/api/marketing/campaigns/${camp.id}/`, { method: "DELETE" });
+      toast.success("Campaign removed.");
+      await loadCampaigns();
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Could not load campaign analytics.");
-    } finally {
-      setAnalyticsLoading(false);
+      toast.error(err instanceof ApiError ? err.message : "Could not delete campaign.");
     }
+  }
+
+  async function handleCheckDns() {
+    setDnsChecking(true);
+    try {
+      const res = await apiFetch<DnsCheckResponse>("/api/marketing/campaigns/check-dns/", { method: "POST" });
+      setDnsResult(res);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "DNS check failed.");
+    } finally {
+      setDnsChecking(false);
+    }
+  }
+
+  async function handleAddBlockedDomain(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newBlockDomain.trim()) return;
+    try {
+      await apiFetch("/api/marketing/domain-blocks/", {
+        method: "POST",
+        body: JSON.stringify({
+          domain: newBlockDomain.trim(),
+          reason: newBlockReason,
+          notes: newBlockNotes.trim(),
+        }),
+      });
+      toast.success("Restricted domain added.");
+      setNewBlockDomain("");
+      setNewBlockNotes("");
+      await loadSuppressions();
+      await loadWorkspace();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not block domain.");
+    }
+  }
+
+  async function handleDeleteBlockedDomain(item: MarketingDomainBlockItem) {
+    try {
+      await apiFetch(`/api/marketing/domain-blocks/${item.id}/`, { method: "DELETE" });
+      toast.success("Removed domain restriction.");
+      await loadSuppressions();
+      await loadWorkspace();
+    } catch {}
   }
 
   async function handleAddSuppression(e: React.FormEvent) {
@@ -876,10 +1042,10 @@ export default function MarketingPage() {
                 label: `Leads Book (${workspace.leads_count ?? 0})`,
                 icon: FileSpreadsheet,
               },
-              { id: "templates", label: `Templates (${workspace.templates.length})`, icon: FileCode2 },
-              { id: "campaigns", label: `Campaigns & Logs (${campaigns.length})`, icon: History },
+              { id: "templates", label: `Templates (${tplTotalCount || workspace.templates.length})`, icon: FileCode2 },
+              { id: "campaigns", label: `Campaigns (${campaignTotalCount})`, icon: History },
               { id: "automations", label: "Auto-Replies", icon: Zap },
-              { id: "suppressions", label: `Opt-Out List (${suppressions.length})`, icon: Ban },
+              { id: "suppressions", label: `Opt-Out List (${supTotalCount})`, icon: Ban },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -907,7 +1073,9 @@ export default function MarketingPage() {
           onClick={() => {
             loadWorkspace();
             loadCampaigns();
+            loadTemplatesPage();
             loadSuppressions();
+            setRefreshTick((n) => n + 1);
           }}
         >
           <RefreshCw className="h-3.5 w-3.5" /> Refresh
@@ -918,6 +1086,7 @@ export default function MarketingPage() {
       {tab === "dashboard" && (
         <MarketingDashboardTab
           orgName={orgName}
+          refreshSignal={refreshTick}
           onNavigateTab={setTab}
           onOpenCampaignAnalytics={openCampaignAnalytics}
         />
@@ -1048,74 +1217,92 @@ export default function MarketingPage() {
                     />
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-ink-muted mb-1">
-                        Reply-To Email
-                      </label>
-                      <input
-                        type="email"
-                        value={replyTo}
-                        onChange={(e) => setReplyTo(e.target.value)}
-                        placeholder={workspace.smtp.reply_to || "sales@..."}
-                        className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs text-ink"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-ink-muted mb-1">
-                        Delay Between Mails (s)
-                      </label>
-                      <input
-                        type="number"
-                        step="0.5"
-                        min="0"
-                        max="60"
-                        value={delaySeconds}
-                        onChange={(e) => setDelaySeconds(e.target.value)}
-                        className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs text-ink"
-                      />
-                    </div>
-                    <div className="flex items-end pb-1">
-                      <label className="flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={disableCc}
-                          onChange={(e) => setDisableCc(e.target.checked)}
-                          className="h-4 w-4 accent-[var(--color-primary-500)]"
-                        />
-                        No CC (--no-cc)
-                      </label>
-                    </div>
-                  </div>
+                  {/* Collapsible Advanced Delivery Options */}
+                  <div className="rounded-lg border border-border bg-surface-sunken/25 px-3 py-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowAdvancedDelivery((v) => !v)}
+                      className="flex w-full items-center justify-between text-xs font-bold text-ink-muted hover:text-ink cursor-pointer"
+                    >
+                      <span>
+                        Advanced Delivery Options (Reply-To, Delay: {delaySeconds}s, {disableCc ? "No CC" : "CC/BCC Set"})
+                      </span>
+                      {showAdvancedDelivery ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                    </button>
 
-                  {!disableCc && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-ink-muted mb-1">
-                          CC Emails (comma-separated)
-                        </label>
-                        <input
-                          type="text"
-                          value={ccEmails}
-                          onChange={(e) => setCcEmails(e.target.value)}
-                          placeholder="sales@..."
-                          className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs text-ink"
-                        />
+                    {showAdvancedDelivery && (
+                      <div className="mt-3 pt-3 border-t border-border/60 flex flex-col gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <label className="block text-xs font-semibold text-ink-muted mb-1">
+                              Reply-To Email
+                            </label>
+                            <input
+                              type="email"
+                              value={replyTo}
+                              onChange={(e) => setReplyTo(e.target.value)}
+                              placeholder={workspace.smtp.reply_to || "sales@..."}
+                              className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs text-ink"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-ink-muted mb-1">
+                              Delay Between Mails (s)
+                            </label>
+                            <input
+                              type="number"
+                              step="0.5"
+                              min="0"
+                              max="60"
+                              value={delaySeconds}
+                              onChange={(e) => setDelaySeconds(e.target.value)}
+                              className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs text-ink"
+                            />
+                          </div>
+                          <div className="flex items-end pb-1">
+                            <label className="flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={disableCc}
+                                onChange={(e) => setDisableCc(e.target.checked)}
+                                className="h-4 w-4 accent-[var(--color-primary-500)]"
+                              />
+                              No CC (--no-cc)
+                            </label>
+                          </div>
+                        </div>
+
+                        {!disableCc && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                              <label className="block text-xs font-semibold text-ink-muted mb-1">
+                                CC Emails (comma-separated)
+                              </label>
+                              <input
+                                type="text"
+                                value={ccEmails}
+                                onChange={(e) => setCcEmails(e.target.value)}
+                                placeholder="sales@..."
+                                className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs text-ink"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-xs font-semibold text-ink-muted mb-1">
+                                BCC Emails (comma-separated)
+                              </label>
+                              <input
+                                type="text"
+                                value={bccEmails}
+                                onChange={(e) => setBccEmails(e.target.value)}
+                                placeholder="archive@..."
+                                className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs text-ink"
+                              />
+                            </div>
+                          </div>
+                        )}
                       </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-ink-muted mb-1">
-                          BCC Emails (comma-separated)
-                        </label>
-                        <input
-                          type="text"
-                          value={bccEmails}
-                          onChange={(e) => setBccEmails(e.target.value)}
-                          placeholder="archive@..."
-                          className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs text-ink"
-                        />
-                      </div>
-                    </div>
-                  )}
+                    )}
+                  </div>
 
                   {/* Attachment */}
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-sunken/30 px-3 py-2">
@@ -1355,6 +1542,42 @@ export default function MarketingPage() {
                         </button>
                       </div>
                     )}
+                    {/* Saved Lead Groups Multi-Select Chips */}
+                    {(workspace.lead_groups || []).length > 0 && (
+                      <div className="border-t border-primary-100 pt-2">
+                        <p className="text-[10.5px] font-bold uppercase text-ink-faint mb-1.5 inline-flex items-center gap-1">
+                          <Layers className="h-3 w-3" /> Saved Lead Groups:
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(workspace.lead_groups || []).map((lg) => {
+                            const active = selectedLeadGroupIds.includes(lg.id);
+                            return (
+                              <button
+                                key={lg.id}
+                                type="button"
+                                onClick={() =>
+                                  setSelectedLeadGroupIds((prev) =>
+                                    active ? prev.filter((id) => id !== lg.id) : [...prev, lg.id]
+                                  )
+                                }
+                                className={clsx(
+                                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold cursor-pointer transition-colors",
+                                  active
+                                    ? "bg-primary-500 border-primary-500 text-white"
+                                    : "bg-white border-border text-ink hover:bg-surface-hover"
+                                )}
+                              >
+                                <span
+                                  className="h-2 w-2 rounded-full"
+                                  style={{ backgroundColor: active ? "#fff" : lg.color || "#881337" }}
+                                />
+                                {lg.name} ({lg.leads_count})
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Client Groups */}
@@ -1419,100 +1642,79 @@ export default function MarketingPage() {
                       <input
                         type="text"
                         value={clientSearch}
-                        onChange={(e) => setClientSearch(e.target.value)}
+                        onChange={(e) => {
+                          setClientSearch(e.target.value);
+                          setClientPickerPage(1);
+                        }}
                         placeholder="Search CRM clients by name, company, or email..."
                         className="h-8 w-full rounded-lg border border-border bg-white pl-8 pr-3 text-xs text-ink"
                       />
                     </div>
-                    <div className="max-h-36 overflow-y-auto rounded-lg border border-border divide-y divide-border/60 bg-white">
-                      {filteredClients.length === 0 ? (
-                        <p className="p-3 text-center text-xs text-ink-faint">No CRM clients with email found.</p>
-                      ) : (
-                        filteredClients.map((c) => {
-                          const checked = selectedClientIds.includes(c.id);
-                          return (
-                            <label
-                              key={c.id}
-                              className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs hover:bg-surface-hover cursor-pointer"
-                            >
-                              <div className="flex items-center gap-2 min-w-0">
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={() =>
-                                    setSelectedClientIds((prev) =>
-                                      checked ? prev.filter((x) => x !== c.id) : [...prev, c.id]
-                                    )
-                                  }
-                                  className="h-3.5 w-3.5 accent-[var(--color-primary-500)]"
-                                />
-                                <span className="font-semibold text-ink truncate">{c.client_name}</span>
-                                {c.company_name && (
-                                  <span className="text-ink-faint truncate">({c.company_name})</span>
-                                )}
-                              </div>
-                              <span className="font-mono text-[11px] text-ink-muted shrink-0">
-                                {c.email}
-                              </span>
-                            </label>
-                          );
-                        })
+                    <div className="rounded-lg border border-border bg-white overflow-hidden">
+                      <div className="max-h-44 overflow-y-auto divide-y divide-border/60">
+                        {filteredClients.length === 0 ? (
+                          <p className="p-3 text-center text-xs text-ink-faint">No CRM clients with email found.</p>
+                        ) : (
+                          filteredClients
+                            .slice((clientPickerPage - 1) * 20, clientPickerPage * 20)
+                            .map((c) => {
+                            const checked = selectedClientIds.includes(c.id);
+                            return (
+                              <label
+                                key={c.id}
+                                className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs hover:bg-surface-hover cursor-pointer"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() =>
+                                      setSelectedClientIds((prev) =>
+                                        checked ? prev.filter((x) => x !== c.id) : [...prev, c.id]
+                                      )
+                                    }
+                                    className="h-3.5 w-3.5 accent-[var(--color-primary-500)]"
+                                  />
+                                  <span className="font-semibold text-ink truncate">{c.client_name}</span>
+                                  {c.company_name && (
+                                    <span className="text-ink-faint truncate">({c.company_name})</span>
+                                  )}
+                                </div>
+                                <span className="font-mono text-[11px] text-ink-muted shrink-0">
+                                  {c.email}
+                                </span>
+                              </label>
+                            );
+                          })
+                        )}
+                      </div>
+                      {filteredClients.length > 20 && (
+                        <Pagination
+                          count={filteredClients.length}
+                          page={clientPickerPage}
+                          pageSize={20}
+                          onPageChange={setClientPickerPage}
+                          itemName="clients"
+                        />
                       )}
                     </div>
                   </div>
 
                   {/* CSV / TXT Leads Import */}
-                  <div className="rounded-lg border border-border bg-surface-sunken/30 p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-ink">
-                        <FileSpreadsheet className="h-4 w-4 text-primary-600" />
-                        <span>Upload CSV / TXT Leads File (e.g. leads.csv)</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <input
-                          ref={csvInputRef}
-                          type="file"
-                          accept=".csv,.txt"
-                          className="hidden"
-                          onChange={(e) => handleCsvChange(e.target.files?.[0] || null)}
-                        />
-                        {csvFile && (
-                          <button
-                            type="button"
-                            onClick={() => handleCsvChange(null)}
-                            className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
-                          >
-                            Clear
-                          </button>
-                        )}
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => csvInputRef.current?.click()}
-                        >
-                          {csvFile ? csvFile.name : "Choose CSV / TXT"}
-                        </Button>
-                      </div>
-                    </div>
-                    {csvPreview && (
-                      <p className="mt-2 text-[11.5px] text-emerald-700 font-semibold">
-                        {csvPreview.valid_count} valid recipient(s) ready
-                        {csvPreview.suppressed_skipped > 0
-                          ? ` · ${csvPreview.suppressed_skipped} opted-out skipped`
-                          : ""}
-                        {csvPreview.invalid_count > 0
-                          ? ` · ${csvPreview.invalid_count} invalid ignored`
-                          : ""}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Manual Recipients */}
+                  {/* Manual Recipients & Optional Schedule */}
                   <div>
-                    <label className="block text-xs font-semibold text-ink-muted mb-1">
-                      Additional / Manual Emails (comma or line-separated)
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-semibold text-ink-muted">
+                        Additional / Manual Emails (comma or line-separated)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setTab("leads")}
+                        className="text-[11px] font-semibold text-primary-600 hover:underline cursor-pointer"
+                      >
+                        Need Excel/CSV import? Use Leads Book →
+                      </button>
+                    </div>
                     <textarea
                       rows={3}
                       value={manualEmails}
@@ -1521,6 +1723,29 @@ export default function MarketingPage() {
                       className="w-full rounded-lg border border-border bg-white p-2.5 text-xs font-mono text-ink"
                     />
                   </div>
+
+                  {canAdd && (
+                    <div className="rounded-lg border border-border bg-surface-sunken/30 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <label className="flex items-center gap-2 font-semibold text-ink cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={scheduleSend}
+                          onChange={(e) => setScheduleSend(e.target.checked)}
+                          className="h-3.5 w-3.5 accent-[var(--color-primary-500)]"
+                        />
+                        <Calendar className="h-3.5 w-3.5 text-primary-600" />
+                        Schedule Campaign for Later
+                      </label>
+                      {scheduleSend && (
+                        <input
+                          type="datetime-local"
+                          value={scheduledFor}
+                          onChange={(e) => setScheduledFor(e.target.value)}
+                          className="h-8 rounded-lg border border-border bg-white px-2.5 text-xs"
+                        />
+                      )}
+                    </div>
+                  )}
 
                   {/* Launch Buttons */}
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border">
@@ -1537,18 +1762,29 @@ export default function MarketingPage() {
                           variant="secondary"
                           loading={launching}
                           disabled={estimatedRecipientsCount === 0}
-                          onClick={() => handleCreateCampaign(false)}
+                          onClick={() => handleCreateCampaign(false, false)}
                         >
                           Save Draft
                         </Button>
                       )}
-                      {canSubmit && (
+                      {scheduleSend && canSubmit && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          loading={launching}
+                          disabled={estimatedRecipientsCount === 0 || !scheduledFor}
+                          onClick={() => handleCreateCampaign(false, true)}
+                        >
+                          <Calendar className="h-3.5 w-3.5" /> Schedule
+                        </Button>
+                      )}
+                      {canSubmit && !scheduleSend && (
                         <Button
                           type="button"
                           variant="primary"
                           loading={launching}
                           disabled={estimatedRecipientsCount === 0 || !workspace.smtp.configured}
-                          onClick={() => handleCreateCampaign(true)}
+                          onClick={() => handleCreateCampaign(true, false)}
                         >
                           <Send className="h-3.5 w-3.5" /> Launch Campaign
                         </Button>
@@ -1619,6 +1855,7 @@ export default function MarketingPage() {
       {tab === "leads" && (
         <LeadsBookTab
           orgName={orgName}
+          refreshSignal={refreshTick}
           hasTemplates={hasTemplates}
           smtpConfigured={workspace.smtp.configured}
           templates={workspace.templates}
@@ -1663,9 +1900,29 @@ export default function MarketingPage() {
               )}
             </Card>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {workspace.templates.map((tpl) => (
-                <Card key={tpl.id} className="p-4 flex flex-col justify-between gap-3 border border-border">
+            <>
+              <Card className="p-3.5 flex flex-wrap items-center justify-between gap-2 border border-border">
+                <div className="text-xs font-bold text-ink">
+                  Email Templates ({tplTotalCount || workspace.templates.length})
+                </div>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" />
+                  <input
+                    type="text"
+                    value={tplSearch}
+                    onChange={(e) => {
+                      setTplSearch(e.target.value);
+                      setTplPage(1);
+                    }}
+                    placeholder="Search templates..."
+                    className="h-8 w-56 rounded-lg border border-border bg-white pl-8 pr-3 text-xs"
+                  />
+                </div>
+              </Card>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {templatesRows.map((tpl) => (
+                  <Card key={tpl.id} className="p-4 flex flex-col justify-between gap-3 border border-border">
                   <div>
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
@@ -1737,147 +1994,231 @@ export default function MarketingPage() {
                   </div>
                 </Card>
               ))}
-            </div>
+              </div>
+              <Card className="overflow-hidden border border-border">
+                <Pagination
+                  count={tplTotalCount}
+                  page={tplPage}
+                  pageSize={12}
+                  onPageChange={setTplPage}
+                  itemName="templates"
+                />
+              </Card>
+            </>
           )}
         </div>
       )}
 
       {/* TAB 3: CAMPAIGNS & DELIVERY LOGS */}
       {tab === "campaigns" && (
-        <Card className="overflow-hidden border border-border">
-          {campaigns.length === 0 ? (
-            <div className="p-12 text-center text-xs text-ink-muted">
-              No marketing campaigns created yet for {orgName}.
+        <div className="flex flex-col gap-3">
+          {/* Filter + Search + DNS Auth Check Bar */}
+          <Card className="p-3.5 flex flex-wrap items-center justify-between gap-2 border border-border">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { key: "bulk" as const, label: "Bulk & Follow-Ups" },
+                { key: "scheduled" as const, label: "Scheduled" },
+                { key: "all" as const, label: "All (incl. Direct Mails)" },
+              ].map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => {
+                    setCampaignTypeFilter(f.key);
+                    setCampaignPage(1);
+                  }}
+                  className={clsx(
+                    "rounded-full border px-3 py-1 text-xs font-semibold cursor-pointer",
+                    campaignTypeFilter === f.key
+                      ? "border-primary-500 bg-primary-500 text-white"
+                      : "border-border bg-white text-ink hover:bg-surface-hover"
+                  )}
+                >
+                  {f.label}
+                </button>
+              ))}
             </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-surface-sunken/50 border-b border-border text-[11px] font-bold uppercase text-ink-faint">
-                  <tr>
-                    <th className="px-4 py-3">Campaign</th>
-                    <th className="px-4 py-3">Template</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3">Progress</th>
-                    <th className="px-4 py-3">Engagement</th>
-                    <th className="px-4 py-3 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {campaigns.map((camp) => {
-                    const pct =
-                      camp.total_recipients > 0
-                        ? Math.round(((camp.sent_count + camp.failed_count) / camp.total_recipients) * 100)
-                        : 0;
-                    return (
-                      <tr key={camp.id} className="hover:bg-surface-hover/50">
-                        <td className="px-4 py-3">
-                          <p className="font-bold text-ink">{camp.name}</p>
-                          <p className="text-[11px] text-ink-muted truncate max-w-xs">{camp.subject}</p>
-                        </td>
-                        <td className="px-4 py-3 text-ink-muted">{camp.template_name || "—"}</td>
-                        <td className="px-4 py-3">
-                          <span
-                            className={clsx(
-                              "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold capitalize",
-                              CAMPAIGN_BADGES[camp.status] || CAMPAIGN_BADGES.draft
-                            )}
-                          >
-                            {camp.status === "sending" && <Loader2 className="h-3 w-3 animate-spin" />}
-                            {camp.status}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3 min-w-[170px]">
-                          <div className="flex items-center justify-between text-[11px] font-semibold mb-1">
-                            <span className="text-emerald-700">{camp.sent_count} sent</span>
-                            {camp.failed_count > 0 && (
-                              <span className="text-rose-600">{camp.failed_count} failed</span>
-                            )}
-                            <span className="text-ink-faint">/ {camp.total_recipients}</span>
-                          </div>
-                          <div className="h-1.5 w-full rounded-full bg-surface-sunken overflow-hidden">
-                            <div
-                              className="h-full bg-primary-500 transition-all"
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 text-[11px]">
-                          <div className="flex flex-col gap-0.5">
-                            <span className="font-semibold text-ink">
-                              Opens: {camp.open_rate ?? 0}% ({camp.unique_opens_count ?? 0})
-                            </span>
-                            <span className="text-ink-muted">
-                              Clicks: {camp.click_rate ?? 0}% ({camp.unique_clicks_count ?? 0})
-                            </span>
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
-                            {canSubmit && (camp.status === "draft" || camp.status === "paused") && (
-                              <Button
-                                type="button"
-                                variant="primary"
-                                size="sm"
-                                onClick={() => campaignAction(camp, "launch")}
-                              >
-                                <Play className="h-3 w-3" /> {camp.status === "paused" ? "Resume" : "Launch"}
-                              </Button>
-                            )}
-                            {canSubmit && camp.status === "sending" && (
-                              <Button
-                                type="button"
-                                variant="secondary"
-                                size="sm"
-                                onClick={() => campaignAction(camp, "pause")}
-                              >
-                                <Pause className="h-3 w-3" /> Pause
-                              </Button>
-                            )}
-                            {canSubmit && camp.failed_count > 0 && camp.status !== "sending" && (
-                              <Button
-                                type="button"
-                                variant="secondary"
-                                size="sm"
-                                onClick={() => campaignAction(camp, "retry-failed")}
-                              >
-                                <RotateCcw className="h-3 w-3" /> Retry Failed
-                              </Button>
-                            )}
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => openCampaignAnalytics(camp)}
-                            >
-                              <BarChart3 className="h-3 w-3 text-primary-600" /> Analytics
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => openRecipientLogs(camp)}
-                            >
-                              Logs
-                            </Button>
-                            <a
-                              href={`${getApiBaseUrl()}/api/marketing/campaigns/${camp.id}/export-csv/`}
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              <Button type="button" variant="secondary" size="sm">
-                                <Download className="h-3 w-3" /> CSV
-                              </Button>
-                            </a>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" />
+                <input
+                  type="text"
+                  value={campaignSearch}
+                  onChange={(e) => {
+                    setCampaignSearch(e.target.value);
+                    setCampaignPage(1);
+                  }}
+                  placeholder="Search campaigns..."
+                  className="h-8 w-48 rounded-lg border border-border bg-white pl-8 pr-3 text-xs"
+                />
+              </div>
+              <Button type="button" variant="secondary" size="sm" loading={dnsChecking} onClick={handleCheckDns}>
+                <ShieldAlert className="h-3.5 w-3.5 text-primary-600" /> Check SPF/DKIM/DMARC
+              </Button>
+            </div>
+          </Card>
+
+          {dnsResult && (
+            <div className="rounded-xl border border-border bg-white px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold text-ink">DNS ({dnsResult.domain}):</span>
+                <span className={clsx("rounded px-2 py-0.5 font-bold", dnsResult.spf_ok ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700")}>
+                  SPF: {dnsResult.spf_ok ? "PASS" : "MISSING"}
+                </span>
+                <span className={clsx("rounded px-2 py-0.5 font-bold", dnsResult.dkim_ok ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800")}>
+                  DKIM: {dnsResult.dkim_ok ? "FOUND" : "NOT DETECTED"}
+                </span>
+                <span className={clsx("rounded px-2 py-0.5 font-bold", dnsResult.dmarc_ok ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800")}>
+                  DMARC: {dnsResult.dmarc_ok ? "PASS" : "MISSING"}
+                </span>
+                {dnsResult.warnings.length > 0 && (
+                  <span className="text-[11px] text-amber-800">{dnsResult.warnings[0]}</span>
+                )}
+              </div>
+              <button type="button" onClick={() => setDnsResult(null)} className="text-ink-faint hover:text-ink">
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
           )}
-        </Card>
+
+          <Card className="overflow-hidden border border-border">
+            {campaigns.length === 0 ? (
+              <div className="p-12 text-center text-xs text-ink-muted">
+                No marketing campaigns found for {orgName}.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-surface-sunken/50 border-b border-border text-[11px] font-bold uppercase text-ink-faint">
+                    <tr>
+                      <th className="px-4 py-3">Campaign</th>
+                      <th className="px-4 py-3">Template</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3">Progress &amp; Blocks</th>
+                      <th className="px-4 py-3">Engagement</th>
+                      <th className="px-4 py-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {campaigns.map((camp) => {
+                      const pct =
+                        camp.total_recipients > 0
+                          ? Math.round(
+                              ((camp.sent_count + camp.failed_count + (camp.skipped_count || 0)) /
+                                camp.total_recipients) *
+                                100
+                            )
+                          : 0;
+                      return (
+                        <tr key={camp.id} className="hover:bg-surface-hover/50">
+                          <td className="px-4 py-3">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="font-bold text-ink">{camp.name}</p>
+                              {camp.campaign_type && camp.campaign_type !== "bulk" && (
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-slate-600">
+                                  {camp.campaign_type}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-ink-muted truncate max-w-xs">{camp.subject}</p>
+                          </td>
+                          <td className="px-4 py-3 text-ink-muted">{camp.template_name || "—"}</td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={clsx(
+                                "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold capitalize",
+                                CAMPAIGN_BADGES[camp.status] || CAMPAIGN_BADGES.draft
+                              )}
+                            >
+                              {camp.status === "sending" && <Loader2 className="h-3 w-3 animate-spin" />}
+                              {camp.status}
+                            </span>
+                            {camp.status === "scheduled" && camp.scheduled_for && (
+                              <p className="mt-0.5 text-[10px] text-ink-faint">
+                                {new Date(camp.scheduled_for).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+                              </p>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 min-w-[180px]">
+                            <div className="flex items-center justify-between text-[11px] font-semibold mb-1">
+                              <span className="text-emerald-700">{camp.sent_count} sent</span>
+                              {camp.failed_count > 0 && (
+                                <span className="text-rose-600">{camp.failed_count} failed</span>
+                              )}
+                              <span className="text-ink-faint">/ {camp.total_recipients}</span>
+                            </div>
+                            <div className="h-1.5 w-full rounded-full bg-surface-sunken overflow-hidden">
+                              <div className="h-full bg-primary-500 transition-all" style={{ width: `${pct}%` }} />
+                            </div>
+                            {((camp.policy_blocked_count || 0) > 0 || (camp.auto_replied_count || 0) > 0) && (
+                              <p className="mt-1 text-[10px] text-ink-muted">
+                                {(camp.policy_blocked_count || 0) > 0 ? `${camp.policy_blocked_count} not allowed ` : ""}
+                                {(camp.auto_replied_count || 0) > 0 ? `· ${camp.auto_replied_count} auto-replied` : ""}
+                              </p>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-[11px]">
+                            <div className="flex flex-col gap-0.5">
+                              <span className="font-semibold text-ink">
+                                Opens: {camp.open_rate ?? 0}% ({camp.unique_opens_count ?? 0})
+                              </span>
+                              <span className="text-ink-muted">
+                                Clicks: {camp.click_rate ?? 0}% ({camp.unique_clicks_count ?? 0})
+                              </span>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                              {canSubmit && (camp.status === "draft" || camp.status === "paused" || camp.status === "scheduled") && (
+                                <Button type="button" variant="primary" size="sm" onClick={() => campaignAction(camp, "launch")}>
+                                  <Play className="h-3 w-3" /> {camp.status === "paused" ? "Resume" : "Launch"}
+                                </Button>
+                              )}
+                              {canSubmit && camp.status === "sending" && (
+                                <Button type="button" variant="secondary" size="sm" onClick={() => campaignAction(camp, "pause")}>
+                                  <Pause className="h-3 w-3" /> Pause
+                                </Button>
+                              )}
+                              {canSubmit && camp.failed_count > 0 && camp.status !== "sending" && (
+                                <Button type="button" variant="secondary" size="sm" onClick={() => campaignAction(camp, "retry-failed")}>
+                                  <RotateCcw className="h-3 w-3" /> Retry Failed
+                                </Button>
+                              )}
+                              {canSubmit && camp.status !== "sending" && camp.status !== "draft" && (
+                                <Button type="button" variant="secondary" size="sm" onClick={() => openRerunModal(camp, "unopened")} title="Re-run or follow up on segments">
+                                  <RotateCcw className="h-3 w-3 text-primary-600" /> Re-Run
+                                </Button>
+                              )}
+                              <Button type="button" variant="secondary" size="sm" onClick={() => handleCloneIntoComposer(camp)} title="Load into Send Campaign composer">
+                                <Copy className="h-3 w-3" />
+                              </Button>
+                              <Button type="button" variant="secondary" size="sm" onClick={() => openCampaignAnalytics(camp)}>
+                                <BarChart3 className="h-3 w-3 text-primary-600" /> Analytics
+                              </Button>
+                              {canDelete && camp.status !== "sending" && (
+                                <Button type="button" variant="secondary" size="sm" onClick={() => handleDeleteCampaign(camp)} title="Delete campaign">
+                                  <Trash2 className="h-3 w-3 text-rose-600" />
+                                </Button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <Pagination
+              count={campaignTotalCount}
+              page={campaignPage}
+              pageSize={20}
+              onPageChange={setCampaignPage}
+              itemName="campaigns"
+            />
+          </Card>
+        </div>
       )}
 
       {/* TAB 4: SUPPRESSION / OPT-OUT LIST */}
@@ -1916,29 +2257,141 @@ export default function MarketingPage() {
             </form>
           </Card>
 
-          <Card className="lg:col-span-8 overflow-hidden border border-border">
-            {suppressions.length === 0 ? (
-              <p className="p-10 text-center text-xs text-ink-muted">No blocked/unsubscribed emails for {orgName}.</p>
-            ) : (
-              <div className="divide-y divide-border">
-                {suppressions.map((s) => (
-                  <div key={s.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs">
-                    <div>
-                      <p className="font-mono font-bold text-ink">{s.email}</p>
-                      <p className="text-[11px] text-ink-muted capitalize">
-                        {s.reason}
-                        {s.notes ? ` · ${s.notes}` : ""}
-                      </p>
-                    </div>
-                    {canDelete && (
-                      <Button type="button" variant="secondary" size="sm" onClick={() => handleDeleteSuppression(s)}>
-                        <Trash2 className="h-3.5 w-3.5 text-rose-600" />
-                      </Button>
-                    )}
-                  </div>
-                ))}
+          <Card className="lg:col-span-8 overflow-hidden border border-border flex flex-col justify-between">
+            <div>
+              <div className="px-4 py-2.5 border-b border-border bg-surface-sunken/40 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-ink">Suppressed Emails ({supTotalCount})</span>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-ink-faint" />
+                  <input
+                    type="text"
+                    value={supSearch}
+                    onChange={(e) => {
+                      setSupSearch(e.target.value);
+                      setSupPage(1);
+                    }}
+                    placeholder="Search emails..."
+                    className="h-7 w-44 rounded-md border border-border bg-white pl-7 pr-2.5 text-xs"
+                  />
+                </div>
               </div>
-            )}
+              {suppressions.length === 0 ? (
+                <p className="p-10 text-center text-xs text-ink-muted">No blocked/unsubscribed emails for {orgName}.</p>
+              ) : (
+                <div className="divide-y divide-border">
+                  {suppressions.map((s) => (
+                    <div key={s.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs">
+                      <div>
+                        <p className="font-mono font-bold text-ink">{s.email}</p>
+                        <p className="text-[11px] text-ink-muted capitalize">
+                          {s.reason}
+                          {s.notes ? ` · ${s.notes}` : ""}
+                        </p>
+                      </div>
+                      {canDelete && (
+                        <Button type="button" variant="secondary" size="sm" onClick={() => handleDeleteSuppression(s)}>
+                          <Trash2 className="h-3.5 w-3.5 text-rose-600" />
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <Pagination
+              count={supTotalCount}
+              page={supPage}
+              pageSize={20}
+              onPageChange={setSupPage}
+              itemName="emails"
+            />
+          </Card>
+
+          {/* Restricted / Policy-Blocked Domains Card */}
+          <Card className="lg:col-span-4 p-4 h-fit">
+            <h3 className="text-sm font-extrabold text-ink mb-1">Block Marketing-Restricted Domain</h3>
+            <p className="text-[11px] text-ink-muted mb-3">
+              Skip entire domains that disallow marketing emails automatically across future campaigns &amp; re-runs.
+            </p>
+            <form onSubmit={handleAddBlockedDomain} className="flex flex-col gap-3">
+              <input
+                type="text"
+                required
+                value={newBlockDomain}
+                onChange={(e) => setNewBlockDomain(e.target.value)}
+                placeholder="examplecorp.com"
+                className="h-9 rounded-lg border border-border bg-white px-3 text-xs text-ink"
+              />
+              <select
+                value={newBlockReason}
+                onChange={(e) => setNewBlockReason(e.target.value as "policy_not_allowed" | "spam_risk" | "internal_domain" | "manual")}
+                className="h-9 rounded-lg border border-border bg-white px-3 text-xs text-ink"
+              >
+                <option value="policy_not_allowed">Marketing Not Allowed (Policy)</option>
+                <option value="spam_risk">Spam Rejection / Risk</option>
+                <option value="internal_domain">Internal / Restricted Domain</option>
+                <option value="manual">Manual Block</option>
+              </select>
+              <input
+                type="text"
+                value={newBlockNotes}
+                onChange={(e) => setNewBlockNotes(e.target.value)}
+                placeholder="Optional note..."
+                className="h-9 rounded-lg border border-border bg-white px-3 text-xs text-ink"
+              />
+              <Button type="submit" variant="primary" size="sm" disabled={!canAdd && !canEdit}>
+                Add Restricted Domain
+              </Button>
+            </form>
+          </Card>
+
+          <Card className="lg:col-span-8 overflow-hidden border border-border flex flex-col justify-between">
+            <div>
+              <div className="px-4 py-2.5 border-b border-border bg-surface-sunken/40 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-ink">Blocked Domains ({blockTotalCount})</span>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-ink-faint" />
+                  <input
+                    type="text"
+                    value={blockSearch}
+                    onChange={(e) => {
+                      setBlockSearch(e.target.value);
+                      setBlockPage(1);
+                    }}
+                    placeholder="Search domains..."
+                    className="h-7 w-44 rounded-md border border-border bg-white pl-7 pr-2.5 text-xs"
+                  />
+                </div>
+              </div>
+              {blockedDomains.length === 0 ? (
+                <p className="p-10 text-center text-xs text-ink-muted">No restricted domains added for {orgName}.</p>
+              ) : (
+                <div className="divide-y divide-border">
+                  {blockedDomains.map((d) => (
+                    <div key={d.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs">
+                      <div>
+                        <p className="font-mono font-bold text-ink">@{d.domain}</p>
+                        <p className="text-[11px] text-ink-muted">
+                          {d.reason.replaceAll("_", " ")}{d.notes ? ` · ${d.notes}` : ""}
+                        </p>
+                      </div>
+                      {canDelete && (
+                        <Button type="button" variant="secondary" size="sm" onClick={() => handleDeleteBlockedDomain(d)}>
+                          <Trash2 className="h-3.5 w-3.5 text-rose-600" />
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <Pagination
+              count={blockTotalCount}
+              page={blockPage}
+              pageSize={20}
+              onPageChange={setBlockPage}
+              itemName="domains"
+            />
           </Card>
         </div>
       )}
@@ -1947,6 +2400,7 @@ export default function MarketingPage() {
       {tab === "automations" && (
         <AutomationsTab
           orgName={orgName}
+          refreshSignal={refreshTick}
           templates={workspace.templates}
           canAdd={canAdd}
           canEdit={canEdit}
@@ -2105,56 +2559,6 @@ export default function MarketingPage() {
         </div>
       )}
 
-      {/* MODAL: RECIPIENT DELIVERY LOGS */}
-      {logCampaign && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <Card className="w-full max-w-3xl max-h-[82vh] flex flex-col overflow-hidden shadow-2xl">
-            <div className="flex items-center justify-between border-b border-border px-4 py-3 bg-white">
-              <div>
-                <h3 className="text-sm font-extrabold text-ink">Delivery Log — {logCampaign.name}</h3>
-                <p className="text-xs text-ink-muted">
-                  {logCampaign.sent_count} sent · {logCampaign.failed_count} failed · {logCampaign.total_recipients} total
-                </p>
-              </div>
-              <button type="button" onClick={() => setLogCampaign(null)} className="text-ink-faint hover:text-ink">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto divide-y divide-border p-2">
-              {logLoading ? (
-                <p className="p-8 text-center text-xs text-ink-muted">Loading recipients...</p>
-              ) : (
-                logRecipients.map((r) => (
-                  <div key={r.id} className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
-                    <div className="min-w-0">
-                      <p className="font-mono font-semibold text-ink truncate">{r.email}</p>
-                      {(r.name || r.company_name) && (
-                        <p className="text-[11px] text-ink-muted truncate">
-                          {r.name} {r.company_name ? `(${r.company_name})` : ""}
-                        </p>
-                      )}
-                      {r.error_message && <p className="text-[11px] text-rose-600">{r.error_message}</p>}
-                    </div>
-                    <span
-                      className={clsx(
-                        "rounded-full px-2 py-0.5 text-[10.5px] font-bold uppercase shrink-0",
-                        r.status === "sent"
-                          ? "bg-emerald-50 text-emerald-700"
-                          : r.status === "failed"
-                          ? "bg-rose-50 text-rose-700"
-                          : "bg-slate-100 text-slate-600"
-                      )}
-                    >
-                      {r.status}
-                    </span>
-                  </div>
-                ))
-              )}
-            </div>
-          </Card>
-        </div>
-      )}
-
       {/* MODAL: VIEW SELECTED RECIPIENTS PROPERLY */}
       {recipientsModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
@@ -2183,7 +2587,10 @@ export default function MarketingPage() {
                 <input
                   type="text"
                   value={recipientsModalSearch}
-                  onChange={(e) => setRecipientsModalSearch(e.target.value)}
+                  onChange={(e) => {
+                    setRecipientsModalSearch(e.target.value);
+                    setRecipientsModalPage(1);
+                  }}
                   placeholder="Search contacts by name, company, or email..."
                   className="h-8 w-full rounded-lg border border-border bg-white pl-8 pr-3 text-xs text-ink"
                 />
@@ -2269,6 +2676,7 @@ export default function MarketingPage() {
                   <tbody className="divide-y divide-border bg-white">
                     {resolvedPreviewContacts
                       .filter((x) => !excludedEmails.includes(x.email.toLowerCase()))
+                      .slice((recipientsModalPage - 1) * 25, recipientsModalPage * 25)
                       .map((item) => {
                         const lowerEmail = item.email.toLowerCase();
                         return (
@@ -2321,6 +2729,17 @@ export default function MarketingPage() {
               )}
             </div>
 
+            {!showExcludedInModal &&
+              resolvedPreviewContacts.filter((x) => !excludedEmails.includes(x.email.toLowerCase())).length > 25 && (
+                <Pagination
+                  count={resolvedPreviewContacts.filter((x) => !excludedEmails.includes(x.email.toLowerCase())).length}
+                  page={recipientsModalPage}
+                  pageSize={25}
+                  onPageChange={setRecipientsModalPage}
+                  itemName="contacts"
+                />
+              )}
+
             <div className="flex items-center justify-between border-t border-border bg-white px-5 py-3">
               <span className="text-xs text-ink-muted">
                 Ready to send: <strong className="text-ink">{estimatedRecipientsCount}</strong> contact(s)
@@ -2333,171 +2752,28 @@ export default function MarketingPage() {
         </div>
       )}
 
-      {/* MODAL: CAMPAIGN ANALYTICS */}
-      {analyticsCampaign && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-          <Card className="w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden p-0 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-border px-5 py-3.5 bg-white">
-              <div>
-                <h3 className="text-sm font-extrabold text-ink flex items-center gap-2">
-                  <BarChart3 className="h-4 w-4 text-primary-500" />
-                  Campaign Analytics: {analyticsCampaign.name}
-                </h3>
-                <p className="text-xs text-ink-muted">{analyticsCampaign.subject}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAnalyticsCampaign(null)}
-                className="text-ink-faint hover:text-ink"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      <CampaignAnalyticsModal
+        campaign={analyticsCampaign}
+        canSubmit={canSubmit}
+        canAdd={canAdd}
+        onClose={() => setAnalyticsCampaign(null)}
+        onRequestRerun={(c, seg) => {
+          setAnalyticsCampaign(null);
+          openRerunModal(c, seg);
+        }}
+        onGroupCreated={loadWorkspace}
+      />
 
-            <div className="flex-1 overflow-y-auto p-5 flex flex-col gap-5 bg-surface-sunken/30">
-              {analyticsLoading || !analyticsData ? (
-                <div className="p-12 text-center text-xs text-ink-muted">
-                  <Loader2 className="mx-auto mb-2 h-6 w-6 animate-spin text-primary-500" />
-                  Loading tracking analytics...
-                </div>
-              ) : (
-                <>
-                  {/* KPI Cards */}
-                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                    <div className="rounded-xl border border-border bg-white p-3">
-                      <p className="text-[10.5px] font-bold uppercase text-ink-faint">Sent</p>
-                      <p className="text-lg font-extrabold text-ink mt-0.5">
-                        {analyticsData.campaign.sent_count}
-                        <span className="text-xs font-normal text-ink-faint"> / {analyticsData.campaign.total_recipients}</span>
-                      </p>
-                    </div>
-                    <div className="rounded-xl border border-border bg-white p-3">
-                      <p className="text-[10.5px] font-bold uppercase text-ink-faint">Open Rate</p>
-                      <p className="text-lg font-extrabold text-emerald-700 mt-0.5">
-                        {analyticsData.campaign.open_rate ?? 0}%
-                      </p>
-                      <p className="text-[10.5px] text-ink-muted">
-                        {analyticsData.campaign.unique_opens_count ?? 0} unique / {analyticsData.campaign.total_opens_count ?? 0} total
-                      </p>
-                    </div>
-                    <div className="rounded-xl border border-border bg-white p-3">
-                      <p className="text-[10.5px] font-bold uppercase text-ink-faint">Click Rate</p>
-                      <p className="text-lg font-extrabold text-primary-600 mt-0.5">
-                        {analyticsData.campaign.click_rate ?? 0}%
-                      </p>
-                      <p className="text-[10.5px] text-ink-muted">
-                        {analyticsData.campaign.unique_clicks_count ?? 0} unique / {analyticsData.campaign.total_clicks_count ?? 0} total
-                      </p>
-                    </div>
-                    <div className="rounded-xl border border-border bg-white p-3">
-                      <p className="text-[10.5px] font-bold uppercase text-ink-faint">Unsubscribed</p>
-                      <p className="text-lg font-extrabold text-amber-700 mt-0.5">
-                        {analyticsData.campaign.unsubscribed_count ?? 0}
-                      </p>
-                    </div>
-                    <div className="rounded-xl border border-border bg-white p-3">
-                      <p className="text-[10.5px] font-bold uppercase text-ink-faint">Devices</p>
-                      <div className="mt-1 flex flex-wrap gap-1">
-                        {analyticsData.device_breakdown.length === 0 ? (
-                          <span className="text-[11px] text-ink-faint">No opens yet</span>
-                        ) : (
-                          analyticsData.device_breakdown.map((d) => (
-                            <span key={d.device_type} className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold capitalize text-ink">
-                              {d.device_type}: {d.count}
-                            </span>
-                          ))
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Clicked Links */}
-                  <div className="rounded-xl border border-border bg-white overflow-hidden">
-                    <div className="px-4 py-2.5 border-b border-border bg-surface-sunken/40 text-xs font-bold text-ink">
-                      Tracked Links ({analyticsData.tracked_links.length})
-                    </div>
-                    {analyticsData.tracked_links.length === 0 ? (
-                      <p className="p-4 text-xs text-ink-muted">No links tracked in this campaign.</p>
-                    ) : (
-                      <div className="divide-y divide-border">
-                        {analyticsData.tracked_links.map((lnk) => (
-                          <div key={lnk.id} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
-                            <a href={lnk.original_url} target="_blank" rel="noreferrer" className="truncate font-mono text-primary-600 hover:underline">
-                              {lnk.original_url}
-                            </a>
-                            <span className="shrink-0 font-bold text-ink">
-                              {lnk.unique_clicks} unique ({lnk.total_clicks} total)
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Hot Engaged Recipients + Recent Timeline */}
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    <div className="rounded-xl border border-border bg-white overflow-hidden">
-                      <div className="px-4 py-2.5 border-b border-border bg-surface-sunken/40 text-xs font-bold text-ink">
-                        Most Engaged Recipients ({analyticsData.top_engaged_recipients.length})
-                      </div>
-                      {analyticsData.top_engaged_recipients.length === 0 ? (
-                        <p className="p-4 text-xs text-ink-muted">No open/click engagement recorded yet.</p>
-                      ) : (
-                        <div className="divide-y divide-border max-h-64 overflow-y-auto">
-                          {analyticsData.top_engaged_recipients.map((rec) => (
-                            <div key={rec.id} className="px-4 py-2 flex items-center justify-between gap-2 text-xs">
-                              <div className="truncate">
-                                <p className="font-bold text-ink truncate">{rec.name || rec.email}</p>
-                                <p className="text-[10.5px] font-mono text-ink-faint truncate">{rec.email}</p>
-                              </div>
-                              <div className="text-right shrink-0">
-                                <span className="inline-block rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 mr-1">
-                                  {rec.opened_count ?? 0} open
-                                </span>
-                                <span className="inline-block rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-primary-700">
-                                  {rec.clicked_count ?? 0} click
-                                </span>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="rounded-xl border border-border bg-white overflow-hidden">
-                      <div className="px-4 py-2.5 border-b border-border bg-surface-sunken/40 text-xs font-bold text-ink">
-                        Recent Activity Stream ({analyticsData.recent_events.length})
-                      </div>
-                      {analyticsData.recent_events.length === 0 ? (
-                        <p className="p-4 text-xs text-ink-muted">No tracking events logged yet.</p>
-                      ) : (
-                        <div className="divide-y divide-border max-h-64 overflow-y-auto">
-                          {analyticsData.recent_events.map((ev) => (
-                            <div key={ev.id} className="px-4 py-2 flex items-center justify-between gap-2 text-xs">
-                              <div className="truncate">
-                                <p className="font-semibold text-ink truncate">
-                                  <span className="uppercase text-[10px] font-bold mr-1.5 text-primary-600">{ev.event_type}</span>
-                                  {ev.recipient_name || ev.recipient_email}
-                                </p>
-                                <p className="text-[10.5px] text-ink-faint truncate">
-                                  {ev.device_type}{ev.link_url ? ` · ${ev.link_url}` : ""}
-                                </p>
-                              </div>
-                              <span className="shrink-0 text-[10.5px] text-ink-faint">
-                                {new Date(ev.created_at).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </>
-              )}
-            </div>
-          </Card>
-        </div>
-      )}
+      <CampaignRerunModal
+        campaign={rerunCampaign}
+        defaultSegment={rerunSegment}
+        templates={workspace.templates}
+        onClose={() => setRerunCampaign(null)}
+        onSuccess={async () => {
+          await loadCampaigns();
+          setTab("campaigns");
+        }}
+      />
     </div>
   );
 }

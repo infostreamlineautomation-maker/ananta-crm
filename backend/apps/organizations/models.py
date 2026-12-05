@@ -49,6 +49,14 @@ class Organization(models.Model):
     smtp_from_email = models.EmailField(blank=True, help_text="e.g. billing@company.com")
     smtp_from_name = models.CharField(max_length=150, blank=True, help_text="e.g. Ananta Graphics")
 
+    # Optional IMAP Configuration (Delayed Bounce / Auto-Reply Signal Sync)
+    imap_host = models.CharField(max_length=200, blank=True, help_text="e.g. outlook.office365.com or imap.gmail.com")
+    imap_port = models.IntegerField(default=993)
+    imap_user = models.CharField(max_length=200, blank=True)
+    imap_password = models.CharField(max_length=200, blank=True)
+    imap_use_ssl = models.BooleanField(default=True)
+    imap_last_uid = models.PositiveIntegerField(default=0)
+
     # Admin Email Notification & Alert Preferences
     notify_admin_email = models.EmailField(blank=True, help_text="Recipient email address for internal admin alerts")
     notify_on_new_order = models.BooleanField(default=True, help_text="Send email alert when staff books a new order")

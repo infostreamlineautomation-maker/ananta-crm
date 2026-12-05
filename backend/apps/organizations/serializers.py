@@ -25,6 +25,7 @@ class OrganizationSettingsSerializer(serializers.ModelSerializer):
             "quotation_background_image", "quotation_signature_image",
             "smtp_host", "smtp_port", "smtp_user", "smtp_password",
             "smtp_use_tls", "smtp_use_ssl", "smtp_from_email", "smtp_from_name",
+            "imap_host", "imap_port", "imap_user", "imap_password", "imap_use_ssl",
             "notify_admin_email", "notify_on_new_order", "notify_on_order_delivered",
             "notify_on_quote_accepted", "notify_on_payment_received",
             "whatsapp_number", "whatsapp_default_country_code",

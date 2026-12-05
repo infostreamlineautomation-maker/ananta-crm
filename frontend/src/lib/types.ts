@@ -278,6 +278,11 @@ export interface AppSettings {
   smtp_use_ssl?: boolean;
   smtp_from_email?: string;
   smtp_from_name?: string;
+  imap_host?: string;
+  imap_port?: number;
+  imap_user?: string;
+  imap_password?: string;
+  imap_use_ssl?: boolean;
   notify_admin_email?: string;
   notify_on_new_order?: boolean;
   notify_on_order_delivered?: boolean;
@@ -908,6 +913,10 @@ export interface MarketingTemplate {
 
 export interface MarketingCampaign {
   id: number;
+  campaign_type?: "bulk" | "rerun" | "followup" | "direct";
+  parent_campaign?: number | null;
+  parent_campaign_name?: string;
+  rerun_segment?: string;
   template: number | null;
   template_name: string;
   name: string;
@@ -917,11 +926,18 @@ export interface MarketingCampaign {
   bcc_emails: string;
   disable_cc: boolean;
   delay_seconds: string;
-  status: "draft" | "sending" | "paused" | "completed" | "failed" | "cancelled";
+  status: "draft" | "scheduled" | "sending" | "paused" | "completed" | "failed" | "cancelled";
+  scheduled_for?: string | null;
   total_recipients: number;
   sent_count: number;
   failed_count: number;
+  skipped_count?: number;
   pending_count: number;
+  policy_blocked_count?: number;
+  spam_rejected_count?: number;
+  bounced_count?: number;
+  auto_replied_count?: number;
+  followups_count?: number;
   track_opens?: boolean;
   track_clicks?: boolean;
   include_unsubscribe?: boolean;
@@ -929,9 +945,12 @@ export interface MarketingCampaign {
   total_opens_count?: number;
   unique_clicks_count?: number;
   total_clicks_count?: number;
+  bot_filtered_clicks_count?: number;
   unsubscribed_count?: number;
   open_rate?: number;
   click_rate?: number;
+  ctor?: number;
+  delivery_rate?: number;
   attachment_name: string;
   last_error: string;
   created_by_name?: string;
@@ -947,9 +966,15 @@ export interface CampaignRecipientItem {
   company_name: string;
   client: number | null;
   client_name?: string;
+  lead?: number | null;
   status: "pending" | "sent" | "failed" | "skipped";
+  delivery_outcome?: string;
+  smtp_code?: string;
   error_message: string;
   sent_at: string | null;
+  auto_reply_subject?: string;
+  auto_reply_snippet?: string;
+  auto_reply_at?: string | null;
   opened_count?: number;
   first_opened_at?: string | null;
   last_opened_at?: string | null;
@@ -999,10 +1024,35 @@ export interface MarketingWorkspace {
     color: string;
     client_ids: number[];
   }[];
+  lead_groups?: {
+    id: number;
+    name: string;
+    color: string;
+    leads_count: number;
+  }[];
   suppressed_count: number;
+  blocked_domains_count?: number;
   leads_count?: number;
   lead_lists?: { list_name: string; count: number }[];
   permissions: Record<string, boolean>;
+}
+
+export interface MarketingLeadGroupItem {
+  id: number;
+  name: string;
+  description: string;
+  color: string;
+  leads_count: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface MarketingDomainBlockItem {
+  id: number;
+  domain: string;
+  reason: "policy_not_allowed" | "spam_risk" | "internal_domain" | "manual";
+  notes: string;
+  created_at: string;
 }
 
 export interface MarketingLeadItem {
@@ -1020,11 +1070,14 @@ export interface MarketingLeadItem {
   last_sent_at: string | null;
   last_send_status: string;
   last_send_error: string;
+  last_campaign?: number | null;
+  last_campaign_name?: string;
   total_opens?: number;
   total_clicks?: number;
   last_opened_at?: string | null;
   last_clicked_at?: string | null;
   engagement_score?: "hot" | "warm" | "cold";
+  groups?: { id: number; name: string; color: string }[];
   created_by_name?: string;
   created_at: string;
   updated_at: string;
@@ -1063,7 +1116,8 @@ export interface CampaignTrackedLink {
 export interface EmailTrackingEventItem {
   id: number;
   event_type: "open" | "click" | "unsubscribe";
-  device_type: "desktop" | "mobile" | "bot" | "unknown";
+  device_type: "desktop" | "mobile" | "proxy" | "bot" | "unknown";
+  is_bot_suspected?: boolean;
   recipient_email: string;
   recipient_name: string;
   link_url: string | null;
@@ -1072,10 +1126,59 @@ export interface EmailTrackingEventItem {
 
 export interface CampaignAnalyticsResponse {
   campaign: MarketingCampaign;
+  funnel?: { key: string; label: string; count: number }[];
+  segment_counts?: Record<string, number>;
+  timeline_buckets?: { label: string; opens: number; clicks: number }[];
+  domain_breakdown?: {
+    provider: string;
+    sent: number;
+    opened: number;
+    clicked: number;
+    not_allowed: number;
+    spam_rejected: number;
+    bounced: number;
+    auto_replied: number;
+    open_rate: number;
+    click_rate: number;
+    spam_risk_flag: boolean;
+  }[];
   tracked_links: CampaignTrackedLink[];
   top_engaged_recipients: CampaignRecipientItem[];
   recent_events: EmailTrackingEventItem[];
   device_breakdown: { device_type: string; count: number }[];
+  html_snapshot?: string;
+}
+
+export interface DnsCheckResponse {
+  domain: string;
+  spf_ok: boolean;
+  spf_record?: string;
+  dkim_ok: boolean;
+  dmarc_ok: boolean;
+  dmarc_record?: string;
+  warnings: string[];
+}
+
+export interface LeadActivityResponse {
+  lead: MarketingLeadItem;
+  deliveries: {
+    id: number;
+    campaign_id: number;
+    campaign_name: string;
+    campaign_type: string;
+    subject: string;
+    status: string;
+    delivery_outcome: string;
+    smtp_code: string;
+    error_message: string;
+    opened_count: number;
+    clicked_count: number;
+    sent_at: string | null;
+    first_opened_at: string | null;
+    last_clicked_at: string | null;
+    auto_reply_subject: string;
+  }[];
+  events: EmailTrackingEventItem[];
 }
 
 export type AutomationTriggerType =

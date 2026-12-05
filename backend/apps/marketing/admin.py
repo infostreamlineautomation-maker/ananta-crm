@@ -8,7 +8,9 @@ from .models import (
     EmailTemplate,
     EmailTrackingEvent,
     MarketingCampaign,
+    MarketingDomainBlock,
     MarketingLead,
+    MarketingLeadGroup,
     MarketingSuppression,
 )
 
@@ -18,6 +20,8 @@ admin.site.register(CampaignRecipient)
 admin.site.register(CampaignTrackedLink)
 admin.site.register(EmailTrackingEvent)
 admin.site.register(MarketingLead)
+admin.site.register(MarketingLeadGroup)
 admin.site.register(MarketingSuppression)
+admin.site.register(MarketingDomainBlock)
 admin.site.register(AutomationRule)
 admin.site.register(AutomationExecutionLog)

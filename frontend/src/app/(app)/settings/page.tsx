@@ -40,6 +40,9 @@ export default function SettingsPage() {
   const [syncExistingQuotes, setSyncExistingQuotes] = useState(true);
   const [testEmail, setTestEmail] = useState("");
   const [testingEmail, setTestingEmail] = useState(false);
+  const [imapExpanded, setImapExpanded] = useState(false);
+  const [testingImap, setTestingImap] = useState(false);
+  const [syncingImap, setSyncingImap] = useState(false);
   const [testPhone, setTestPhone] = useState("");
   const [testingWaApi, setTestingWaApi] = useState(false);
   const [confirmSaveOpen, setConfirmSaveOpen] = useState(false);
@@ -48,6 +51,9 @@ export default function SettingsPage() {
     apiFetch<AppSettings>("/api/settings/")
       .then((s) => {
         setSettings(s);
+        if (s.imap_host) {
+          setImapExpanded(true);
+        }
         setForm({
           app_name: s.app_name || "",
           company_name: s.company_name || s.app_name || "",
@@ -71,6 +77,11 @@ export default function SettingsPage() {
           smtp_use_ssl: s.smtp_use_ssl !== undefined ? String(s.smtp_use_ssl) : "false",
           smtp_from_email: s.smtp_from_email || "",
           smtp_from_name: s.smtp_from_name || "",
+          imap_host: s.imap_host || "",
+          imap_port: s.imap_port ? String(s.imap_port) : "993",
+          imap_user: s.imap_user || "",
+          imap_password: s.imap_password || "",
+          imap_use_ssl: s.imap_use_ssl !== undefined ? String(s.imap_use_ssl) : "true",
           notify_admin_email: s.notify_admin_email || "",
           notify_on_new_order: s.notify_on_new_order !== undefined ? String(s.notify_on_new_order) : "true",
           notify_on_order_delivered: s.notify_on_order_delivered !== undefined ? String(s.notify_on_order_delivered) : "false",
@@ -388,6 +399,143 @@ export default function SettingsPage() {
                     Send Test Email
                   </Button>
                 </div>
+              </div>
+
+              {/* Optional Collapsible IMAP Signal Sync */}
+              <div className="mt-4 rounded-lg border border-border bg-surface-sunken/30 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h5 className="text-xs font-bold text-ink">
+                      Optional IMAP Signal Sync (Delayed Bounces &amp; Auto-Replies)
+                    </h5>
+                    <p className="text-[11.5px] text-ink-muted mt-0.5">
+                      Connect your sending mailbox over IMAP to detect delayed NDR bounce-backs and Out-of-Office auto-replies for marketing campaigns.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => setImapExpanded((v) => !v)}
+                    className="text-xs"
+                  >
+                    {imapExpanded ? "Hide IMAP Settings" : "Configure IMAP Sync"}
+                  </Button>
+                </div>
+
+                {imapExpanded && (
+                  <div className="mt-4 space-y-4 border-t border-border pt-4">
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <Field label="IMAP Host / Server" hint="e.g. imap.gmail.com, outlook.office365.com">
+                        <Input
+                          value={form.imap_host ?? ""}
+                          onChange={(e) => set("imap_host", e.target.value)}
+                          placeholder="imap.gmail.com"
+                        />
+                      </Field>
+                      <Field label="IMAP Port" hint="993 for IMAP SSL (recommended)">
+                        <Input
+                          type="number"
+                          value={form.imap_port ?? "993"}
+                          onChange={(e) => set("imap_port", e.target.value)}
+                          placeholder="993"
+                        />
+                      </Field>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <Field label="IMAP Username / Email" hint="Mailbox to scan for NDR bounces &amp; OOO replies">
+                        <Input
+                          value={form.imap_user ?? ""}
+                          onChange={(e) => set("imap_user", e.target.value)}
+                          placeholder="sales@yourdomain.com"
+                        />
+                      </Field>
+                      <Field label="IMAP Password / App Password" hint="App Password if using Gmail/Outlook 2FA">
+                        <Input
+                          type="password"
+                          value={form.imap_password ?? ""}
+                          onChange={(e) => set("imap_password", e.target.value)}
+                          placeholder="••••••••••••"
+                        />
+                      </Field>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <label className="flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={form.imap_use_ssl !== "false" && form.imap_use_ssl !== "0"}
+                          onChange={(e) => set("imap_use_ssl", e.target.checked ? "true" : "false")}
+                          className="h-4 w-4 rounded border-border-strong accent-[var(--color-primary-500)]"
+                        />
+                        Use IMAP over SSL (Port 993)
+                      </label>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] text-ink-muted mr-2">
+                          Save settings before testing or syncing.
+                        </span>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          loading={testingImap}
+                          onClick={async () => {
+                            setTestingImap(true);
+                            try {
+                              const res = await apiFetch<{ ok?: boolean; message?: string; detail?: string }>(
+                                "/api/marketing/campaigns/test-imap/",
+                                { method: "POST" }
+                              );
+                              toast.success(res.message || res.detail || "IMAP connection succeeded.");
+                            } catch (err) {
+                              toast.error(err instanceof ApiError ? err.message : "IMAP connection failed.");
+                            } finally {
+                              setTestingImap(false);
+                            }
+                          }}
+                          className="text-xs font-semibold"
+                        >
+                          Test IMAP
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          loading={syncingImap}
+                          onClick={async () => {
+                            setSyncingImap(true);
+                            try {
+                              const res = await apiFetch<{
+                                ok?: boolean;
+                                skipped?: boolean;
+                                reason?: string;
+                                error?: string;
+                                scanned?: number;
+                                bounces?: number;
+                                auto_replies?: number;
+                              }>("/api/marketing/campaigns/sync-signals/", { method: "POST" });
+                              if (res.skipped) {
+                                toast.error(res.reason || "IMAP is not configured yet.");
+                              } else if (res.ok === false) {
+                                toast.error(res.error || "IMAP signal sync failed.");
+                              } else {
+                                toast.success(
+                                  `Scanned ${res.scanned ?? 0} messages: ${res.bounces ?? 0} bounces, ${res.auto_replies ?? 0} auto-replies.`
+                                );
+                              }
+                            } catch (err) {
+                              toast.error(err instanceof ApiError ? err.message : "Failed to sync IMAP signals.");
+                            } finally {
+                              setSyncingImap(false);
+                            }
+                          }}
+                          className="text-xs font-semibold"
+                        >
+                          Sync Signals Now
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Admin Email Notifications & Alert Preferences */}

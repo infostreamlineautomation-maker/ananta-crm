@@ -9,7 +9,9 @@ from .models import (
     EmailTemplate,
     EmailTrackingEvent,
     MarketingCampaign,
+    MarketingDomainBlock,
     MarketingLead,
+    MarketingLeadGroup,
     MarketingSuppression,
     save_template_to_disk,
 )
@@ -171,9 +173,15 @@ class CampaignRecipientSerializer(serializers.ModelSerializer):
             "company_name",
             "client",
             "client_name",
+            "lead",
             "status",
+            "delivery_outcome",
+            "smtp_code",
             "error_message",
             "sent_at",
+            "auto_reply_subject",
+            "auto_reply_snippet",
+            "auto_reply_at",
             "opened_count",
             "first_opened_at",
             "last_opened_at",
@@ -186,15 +194,23 @@ class CampaignRecipientSerializer(serializers.ModelSerializer):
 
 class MarketingCampaignSerializer(serializers.ModelSerializer):
     template_name = serializers.SerializerMethodField()
+    parent_campaign_name = serializers.CharField(source="parent_campaign.name", read_only=True, default="")
     created_by_name = serializers.CharField(source="created_by.get_full_name", read_only=True, default="")
     pending_count = serializers.SerializerMethodField()
     open_rate = serializers.SerializerMethodField()
     click_rate = serializers.SerializerMethodField()
+    ctor = serializers.SerializerMethodField()
+    delivery_rate = serializers.SerializerMethodField()
+    followups_count = serializers.SerializerMethodField()
 
     class Meta:
         model = MarketingCampaign
         fields = [
             "id",
+            "campaign_type",
+            "parent_campaign",
+            "parent_campaign_name",
+            "rerun_segment",
             "template",
             "template_name",
             "name",
@@ -205,10 +221,17 @@ class MarketingCampaignSerializer(serializers.ModelSerializer):
             "disable_cc",
             "delay_seconds",
             "status",
+            "scheduled_for",
             "total_recipients",
             "sent_count",
             "failed_count",
+            "skipped_count",
             "pending_count",
+            "policy_blocked_count",
+            "spam_rejected_count",
+            "bounced_count",
+            "auto_replied_count",
+            "followups_count",
             "track_opens",
             "track_clicks",
             "include_unsubscribe",
@@ -216,9 +239,12 @@ class MarketingCampaignSerializer(serializers.ModelSerializer):
             "total_opens_count",
             "unique_clicks_count",
             "total_clicks_count",
+            "bot_filtered_clicks_count",
             "unsubscribed_count",
             "open_rate",
             "click_rate",
+            "ctor",
+            "delivery_rate",
             "attachment_name",
             "last_error",
             "created_by_name",
@@ -231,7 +257,13 @@ class MarketingCampaignSerializer(serializers.ModelSerializer):
         return obj.template.name if obj.template else obj.template_name_snapshot
 
     def get_pending_count(self, obj):
-        return max(0, (obj.total_recipients or 0) - (obj.sent_count or 0) - (obj.failed_count or 0))
+        return max(
+            0,
+            (obj.total_recipients or 0)
+            - (obj.sent_count or 0)
+            - (obj.failed_count or 0)
+            - (obj.skipped_count or 0),
+        )
 
     def get_open_rate(self, obj):
         if not obj.sent_count:
@@ -242,6 +274,20 @@ class MarketingCampaignSerializer(serializers.ModelSerializer):
         if not obj.sent_count:
             return 0.0
         return round((obj.unique_clicks_count / obj.sent_count) * 100.0, 1)
+
+    def get_ctor(self, obj):
+        if not obj.unique_opens_count:
+            return 0.0
+        return round((obj.unique_clicks_count / obj.unique_opens_count) * 100.0, 1)
+
+    def get_delivery_rate(self, obj):
+        denom = (obj.sent_count or 0) + (obj.failed_count or 0)
+        if not denom:
+            return 0.0
+        return round(((obj.sent_count or 0) / denom) * 100.0, 1)
+
+    def get_followups_count(self, obj):
+        return getattr(obj, "_followups_count", obj.followups.count() if obj.pk else 0)
 
 
 class MarketingSuppressionSerializer(serializers.ModelSerializer):
@@ -256,6 +302,8 @@ class MarketingSuppressionSerializer(serializers.ModelSerializer):
 
 class MarketingLeadSerializer(serializers.ModelSerializer):
     created_by_name = serializers.CharField(source="created_by.get_full_name", read_only=True, default="")
+    last_campaign_name = serializers.CharField(source="last_campaign.name", read_only=True, default="")
+    groups = serializers.SerializerMethodField()
 
     class Meta:
         model = MarketingLead
@@ -274,11 +322,14 @@ class MarketingLeadSerializer(serializers.ModelSerializer):
             "last_sent_at",
             "last_send_status",
             "last_send_error",
+            "last_campaign",
+            "last_campaign_name",
             "total_opens",
             "total_clicks",
             "last_opened_at",
             "last_clicked_at",
             "engagement_score",
+            "groups",
             "created_by_name",
             "created_at",
             "updated_at",
@@ -289,18 +340,48 @@ class MarketingLeadSerializer(serializers.ModelSerializer):
             "last_sent_at",
             "last_send_status",
             "last_send_error",
+            "last_campaign",
+            "last_campaign_name",
             "total_opens",
             "total_clicks",
             "last_opened_at",
             "last_clicked_at",
             "engagement_score",
+            "groups",
             "created_by_name",
             "created_at",
             "updated_at",
         ]
 
+    def get_groups(self, obj):
+        return [{"id": g.id, "name": g.name, "color": g.color} for g in obj.groups.all()]
+
     def validate_email(self, value):
         return (value or "").strip().lower()
+
+
+class MarketingLeadGroupSerializer(serializers.ModelSerializer):
+    leads_count = serializers.IntegerField(read_only=True, default=0)
+
+    class Meta:
+        model = MarketingLeadGroup
+        fields = ["id", "name", "description", "color", "leads_count", "created_at", "updated_at"]
+        read_only_fields = ["id", "leads_count", "created_at", "updated_at"]
+
+
+class MarketingDomainBlockSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = MarketingDomainBlock
+        fields = ["id", "domain", "reason", "notes", "created_at"]
+        read_only_fields = ["id", "created_at"]
+
+    def validate_domain(self, value):
+        dom = (value or "").strip().lower().lstrip("@")
+        if "@" in dom:
+            dom = dom.rsplit("@", 1)[-1].strip()
+        if not dom or "." not in dom:
+            raise serializers.ValidationError("Enter a valid domain like example.com")
+        return dom
 
 
 class CampaignTrackedLinkSerializer(serializers.ModelSerializer):
@@ -320,6 +401,7 @@ class EmailTrackingEventSerializer(serializers.ModelSerializer):
             "id",
             "event_type",
             "device_type",
+            "is_bot_suspected",
             "recipient_email",
             "recipient_name",
             "link_url",

@@ -46,6 +46,30 @@ def _hash_ip(request) -> str:
     return hashlib.sha256(f"{settings.SECRET_KEY[:16]}:{ip}".encode("utf-8")).hexdigest()[:32]
 
 
+def _is_scanner_event(rec: CampaignRecipient | None, user_agent: str, now_ts) -> bool:
+    ua = (user_agent or "").lower()
+    scanner_tokens = (
+        "safelinks",
+        "defender",
+        "proofpoint",
+        "barracuda",
+        "mimecast",
+        "fireeye",
+        "headlesschrome",
+        "python-requests",
+        "curl/",
+        "bot/",
+        "spider",
+    )
+    if any(tok in ua for tok in scanner_tokens):
+        return True
+    if rec and rec.sent_at:
+        delta = (now_ts - rec.sent_at).total_seconds()
+        if 0 <= delta < 3.0:
+            return True
+    return False
+
+
 def _maybe_trigger_high_intent(rec: CampaignRecipient, event_type: str):
     """Fire Marketing High-Intent automation asynchronously when a recipient clicks or opens >= 3 times."""
     try:
@@ -156,46 +180,63 @@ def track_click_redirect(request, link_token):
         CampaignTrackedLink.objects.filter(id=link.id).update(total_clicks=F("total_clicks") + 1)
 
         if rec:
-            is_first_rec_click = (
-                CampaignRecipient.objects.filter(id=rec.id, first_clicked_at__isnull=True).update(
-                    first_clicked_at=now_ts
+            is_bot = _is_scanner_event(rec, ua, now_ts)
+            if is_bot:
+                MarketingCampaign.objects.filter(id=link.campaign_id).update(
+                    bot_filtered_clicks_count=F("bot_filtered_clicks_count") + 1
                 )
-                > 0
-            )
-            already_clicked_this_link = EmailTrackingEvent.objects.filter(
-                recipient_id=rec.id, tracked_link_id=link.id, event_type=EmailTrackingEvent.CLICK
-            ).exists()
-            if not already_clicked_this_link:
-                CampaignTrackedLink.objects.filter(id=link.id).update(unique_clicks=F("unique_clicks") + 1)
+                EmailTrackingEvent.objects.create(
+                    campaign_id=link.campaign_id,
+                    recipient_id=rec.id,
+                    tracked_link_id=link.id,
+                    event_type=EmailTrackingEvent.CLICK,
+                    device_type=device,
+                    is_bot_suspected=True,
+                    ip_hash=ip_hash,
+                    user_agent=ua,
+                )
+            else:
+                is_first_rec_click = (
+                    CampaignRecipient.objects.filter(id=rec.id, first_clicked_at__isnull=True).update(
+                        first_clicked_at=now_ts
+                    )
+                    > 0
+                )
+                already_clicked_this_link = EmailTrackingEvent.objects.filter(
+                    recipient_id=rec.id, tracked_link_id=link.id, event_type=EmailTrackingEvent.CLICK, is_bot_suspected=False
+                ).exists()
+                if not already_clicked_this_link:
+                    CampaignTrackedLink.objects.filter(id=link.id).update(unique_clicks=F("unique_clicks") + 1)
 
-            CampaignRecipient.objects.filter(id=rec.id).update(
-                clicked_count=F("clicked_count") + 1,
-                last_clicked_at=now_ts,
-            )
-            camp_updates = {"total_clicks_count": F("total_clicks_count") + 1}
-            if is_first_rec_click:
-                camp_updates["unique_clicks_count"] = F("unique_clicks_count") + 1
-            MarketingCampaign.objects.filter(id=link.campaign_id).update(**camp_updates)
-
-            EmailTrackingEvent.objects.create(
-                campaign_id=link.campaign_id,
-                recipient_id=rec.id,
-                tracked_link_id=link.id,
-                event_type=EmailTrackingEvent.CLICK,
-                device_type=device,
-                ip_hash=ip_hash,
-                user_agent=ua,
-            )
-
-            if rec.lead_id:
-                MarketingLead.objects.filter(id=rec.lead_id).update(
-                    total_clicks=F("total_clicks") + 1,
+                CampaignRecipient.objects.filter(id=rec.id).update(
+                    clicked_count=F("clicked_count") + 1,
                     last_clicked_at=now_ts,
-                    engagement_score=MarketingLead.SCORE_HOT,
+                )
+                camp_updates = {"total_clicks_count": F("total_clicks_count") + 1}
+                if is_first_rec_click:
+                    camp_updates["unique_clicks_count"] = F("unique_clicks_count") + 1
+                MarketingCampaign.objects.filter(id=link.campaign_id).update(**camp_updates)
+
+                EmailTrackingEvent.objects.create(
+                    campaign_id=link.campaign_id,
+                    recipient_id=rec.id,
+                    tracked_link_id=link.id,
+                    event_type=EmailTrackingEvent.CLICK,
+                    device_type=device,
+                    is_bot_suspected=False,
+                    ip_hash=ip_hash,
+                    user_agent=ua,
                 )
 
-            rec.refresh_from_db(fields=["opened_count", "clicked_count"])
-            _maybe_trigger_high_intent(rec, EmailTrackingEvent.CLICK)
+                if rec.lead_id:
+                    MarketingLead.objects.filter(id=rec.lead_id).update(
+                        total_clicks=F("total_clicks") + 1,
+                        last_clicked_at=now_ts,
+                        engagement_score=MarketingLead.SCORE_HOT,
+                    )
+
+                rec.refresh_from_db(fields=["opened_count", "clicked_count"])
+                _maybe_trigger_high_intent(rec, EmailTrackingEvent.CLICK)
     except Exception:
         logger.debug("Click tracking error suppressed cleanly", exc_info=True)
 

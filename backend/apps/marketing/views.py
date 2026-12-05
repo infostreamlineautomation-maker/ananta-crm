@@ -8,6 +8,7 @@ from django.db import transaction
 from django.db.models import Count, Q
 from django.http import HttpResponse
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from django.views.decorators.csrf import csrf_exempt
 from rest_framework import status
 from rest_framework.decorators import action, api_view, permission_classes
@@ -30,7 +31,16 @@ from .automations import (
     handle_inbound_whatsapp_webhook,
     run_due_automations,
 )
+from .campaign_analytics import build_individual_campaign_analytics
 from .dashboard_service import build_marketing_dashboard
+from .deliverability import (
+    check_domain_dns_auth,
+    dispatch_due_scheduled_campaigns,
+    extract_email_domain,
+    is_domain_or_role_blocked,
+    sync_org_imap_campaign_signals,
+    test_org_imap,
+)
 from .models import (
     AutomationExecutionLog,
     AutomationRule,
@@ -39,7 +49,9 @@ from .models import (
     EmailTemplate,
     EmailTrackingEvent,
     MarketingCampaign,
+    MarketingDomainBlock,
     MarketingLead,
+    MarketingLeadGroup,
     MarketingSuppression,
     remove_template_from_disk,
 )
@@ -53,6 +65,8 @@ from .serializers import (
     EmailTemplateWriteSerializer,
     EmailTrackingEventSerializer,
     MarketingCampaignSerializer,
+    MarketingDomainBlockSerializer,
+    MarketingLeadGroupSerializer,
     MarketingLeadSerializer,
     MarketingSuppressionSerializer,
 )
@@ -186,6 +200,18 @@ class MarketingWorkspaceView(APIView):
             lead_qs.values("list_name").annotate(count=Count("id")).order_by("list_name")
         )
 
+        lead_groups = [
+            {
+                "id": g.id,
+                "name": g.name,
+                "color": g.color,
+                "leads_count": g.leads_count,
+            }
+            for g in MarketingLeadGroup.objects.filter(organization=org)
+            .annotate(leads_count=Count("leads", distinct=True))
+            .order_by("name")
+        ]
+
         return Response(
             {
                 "organization": {
@@ -200,9 +226,11 @@ class MarketingWorkspaceView(APIView):
                 "templates": EmailTemplateDetailSerializer(templates, many=True).data,
                 "clients": client_rows,
                 "client_groups": group_rows,
+                "lead_groups": lead_groups,
                 "leads_count": lead_qs.count(),
                 "lead_lists": lead_lists,
                 "suppressed_count": MarketingSuppression.objects.filter(organization=org).count(),
+                "blocked_domains_count": MarketingDomainBlock.objects.filter(organization=org).count(),
                 "permissions": perms,
             }
         )
@@ -262,18 +290,26 @@ class EmailTemplateViewSet(ModuleViewSet):
 
 class MarketingCampaignViewSet(ModuleViewSet):
     module_name = MARKETING
-    queryset = MarketingCampaign.objects.select_related("organization", "template", "created_by").all()
+    queryset = (
+        MarketingCampaign.objects.select_related("organization", "template", "parent_campaign", "created_by")
+        .annotate(_followups_count=Count("followups", distinct=True))
+        .all()
+    )
     serializer_class = MarketingCampaignSerializer
     parser_classes = [MultiPartParser, FormParser, JSONParser]
     search_fields = ["name", "subject"]
-    filterset_fields = ["status", "template"]
+    filterset_fields = ["status", "template", "campaign_type"]
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
         _deny_portal_client(request.user)
 
     def get_queryset(self):
-        return super().get_queryset()
+        qs = super().get_queryset()
+        exclude_direct = str(getattr(self.request, "query_params", {}).get("exclude_direct", "")).lower()
+        if exclude_direct in ("1", "true", "yes"):
+            qs = qs.exclude(campaign_type=MarketingCampaign.TYPE_DIRECT)
+        return qs.order_by("-created_at", "-id")
 
     def _require_submit(self, user):
         if not (user.is_superuser or has_permission(user, MARKETING, SUBMIT)):
@@ -387,11 +423,12 @@ class MarketingCampaignViewSet(ModuleViewSet):
         except (TypeError, ValueError):
             delay_seconds = 2.0
 
-        # Gather recipients from Excel Leads Book, CRM clients, groups, manual input, and optional CSV/TXT upload
+        # Gather recipients from Excel Leads Book, Lead Groups, CRM clients, groups, manual input, and optional CSV/TXT
         recipient_map: dict[str, dict] = {}
         client_ids = _parse_id_list(request.data, "client_ids")
         group_ids = _parse_id_list(request.data, "group_ids")
         lead_ids = _parse_id_list(request.data, "lead_ids")
+        lead_group_ids = _parse_id_list(request.data, "lead_group_ids")
         lead_scope = (request.data.get("lead_scope") or "").strip().lower()
 
         if lead_scope in ("all", "filtered"):
@@ -424,6 +461,19 @@ class MarketingCampaignViewSet(ModuleViewSet):
                         "client_id": None,
                         "lead_id": l_obj.id,
                     }
+
+        if lead_group_ids:
+            for lg in MarketingLeadGroup.objects.filter(organization=org, id__in=lead_group_ids).prefetch_related("leads"):
+                for l_obj in lg.leads.all():
+                    em = normalize_valid_email(l_obj.email)
+                    if em and em not in recipient_map:
+                        recipient_map[em] = {
+                            "email": em,
+                            "name": l_obj.name,
+                            "company_name": l_obj.company_name,
+                            "client_id": None,
+                            "lead_id": l_obj.id,
+                        }
 
         if lead_ids:
             for l_obj in MarketingLead.objects.filter(organization=org, id__in=lead_ids):
@@ -479,15 +529,19 @@ class MarketingCampaignViewSet(ModuleViewSet):
         if not recipient_map:
             return Response({"detail": "Please add at least one valid recipient email."}, status=400)
 
-        # Exclude suppressed addresses & manually excluded campaign contacts
+        # Exclude suppressed addresses, restricted domains, & manually excluded campaign contacts
         suppressed = set(MarketingSuppression.objects.filter(organization=org).values_list("email", flat=True))
+        blocked_domains = set(MarketingDomainBlock.objects.filter(organization=org).values_list("domain", flat=True))
         excluded = _parse_email_list(request.data, "excluded_emails")
         suppressed_removed = 0
+        domain_blocked_removed = 0
         excluded_removed = 0
         final_recipients = []
         for em, payload in recipient_map.items():
             if em in suppressed:
                 suppressed_removed += 1
+            elif is_domain_or_role_blocked(em, blocked_domains)[0]:
+                domain_blocked_removed += 1
             elif em in excluded:
                 excluded_removed += 1
             else:
@@ -495,7 +549,7 @@ class MarketingCampaignViewSet(ModuleViewSet):
 
         if not final_recipients:
             return Response(
-                {"detail": "All selected recipients are excluded or on the Suppression / Opt-Out list."},
+                {"detail": "All selected recipients are excluded, restricted by domain policy, or on Opt-Out list."},
                 status=400,
             )
 
@@ -506,11 +560,31 @@ class MarketingCampaignViewSet(ModuleViewSet):
         include_unsubscribe = str(request.data.get("include_unsubscribe", "true")).lower() in ("true", "1", "yes")
         tracking_base = resolve_tracking_base_url(request=request)
 
+        scheduled_for = None
+        sched_raw = (request.data.get("scheduled_for") or "").strip()
+        if sched_raw and not launch_now:
+            parsed_sched = parse_datetime(sched_raw)
+            if parsed_sched:
+                if timezone.is_naive(parsed_sched):
+                    parsed_sched = timezone.make_aware(parsed_sched, timezone.get_current_timezone())
+                scheduled_for = parsed_sched
+
+        init_status = (
+            MarketingCampaign.STATUS_SENDING
+            if launch_now
+            else (MarketingCampaign.STATUS_SCHEDULED if scheduled_for else MarketingCampaign.STATUS_DRAFT)
+        )
+        req_type = (request.data.get("campaign_type") or MarketingCampaign.TYPE_BULK).strip()
+        if req_type not in dict(MarketingCampaign.TYPE_CHOICES):
+            req_type = MarketingCampaign.TYPE_BULK
+
         with transaction.atomic():
             campaign = MarketingCampaign.objects.create(
                 organization=org,
+                campaign_type=req_type,
                 template=tpl,
                 template_name_snapshot=tpl.name,
+                html_snapshot=tpl.html_content,
                 name=name,
                 subject=subject,
                 reply_to=reply_to,
@@ -522,7 +596,8 @@ class MarketingCampaignViewSet(ModuleViewSet):
                 track_clicks=track_clicks,
                 include_unsubscribe=include_unsubscribe,
                 tracking_base_url=tracking_base,
-                status=MarketingCampaign.STATUS_SENDING if launch_now else MarketingCampaign.STATUS_DRAFT,
+                status=init_status,
+                scheduled_for=scheduled_for,
                 total_recipients=len(final_recipients),
                 attachment_file=attach_file,
                 attachment_name=attach_name,
@@ -534,7 +609,7 @@ class MarketingCampaignViewSet(ModuleViewSet):
                 [
                     CampaignRecipient(
                         campaign=campaign,
-                        email=r["email"],
+                        email=r["email"].strip().lower(),
                         name=r.get("name", ""),
                         company_name=r.get("company_name", ""),
                         client_id=r.get("client_id"),
@@ -551,6 +626,7 @@ class MarketingCampaignViewSet(ModuleViewSet):
 
         data = MarketingCampaignSerializer(campaign).data
         data["suppressed_skipped"] = suppressed_removed
+        data["domain_blocked_skipped"] = domain_blocked_removed
         data["excluded_skipped"] = excluded_removed
         return Response(data, status=status.HTTP_201_CREATED)
 
@@ -611,6 +687,40 @@ class MarketingCampaignViewSet(ModuleViewSet):
         dispatch_campaign_async(camp.id)
         return Response(MarketingCampaignSerializer(camp).data)
 
+    @staticmethod
+    def _filter_recipients_by_segment(qs, segment: str, link_id: str | None = None):
+        seg = (segment or "all").strip().lower()
+        if link_id and str(link_id).isdigit():
+            qs = qs.filter(
+                tracking_events__tracked_link_id=int(link_id),
+                tracking_events__is_bot_suspected=False,
+            ).distinct()
+        if seg == "clicked":
+            return qs.filter(clicked_count__gt=0)
+        if seg == "opened_no_click":
+            return qs.filter(opened_count__gt=0, clicked_count=0)
+        if seg == "unopened":
+            return qs.filter(status=CampaignRecipient.STATUS_SENT, opened_count=0)
+        if seg == "not_allowed":
+            return qs.filter(
+                delivery_outcome__in=[CampaignRecipient.OUTCOME_NOT_ALLOWED, CampaignRecipient.OUTCOME_DOMAIN_BLOCKED]
+            )
+        if seg == "spam_rejected":
+            return qs.filter(delivery_outcome=CampaignRecipient.OUTCOME_SPAM_REJECTED)
+        if seg == "bounced":
+            return qs.filter(
+                delivery_outcome__in=[CampaignRecipient.OUTCOME_BOUNCED_HARD, CampaignRecipient.OUTCOME_BOUNCED_SOFT]
+            )
+        if seg == "auto_replied":
+            return qs.filter(delivery_outcome=CampaignRecipient.OUTCOME_AUTO_REPLIED)
+        if seg == "unsubscribed":
+            return qs.filter(unsubscribed_at__isnull=False)
+        if seg == "failed":
+            return qs.filter(status=CampaignRecipient.STATUS_FAILED)
+        if seg == "pending":
+            return qs.filter(status=CampaignRecipient.STATUS_PENDING)
+        return qs
+
     @action(detail=True, methods=["get"])
     def recipients(self, request, pk=None):
         camp = self.get_object()
@@ -618,9 +728,13 @@ class MarketingCampaignViewSet(ModuleViewSet):
         st = request.query_params.get("status")
         if st:
             qs = qs.filter(status=st)
+        seg = request.query_params.get("segment")
+        link_id = request.query_params.get("link_id")
+        if seg or link_id:
+            qs = self._filter_recipients_by_segment(qs, seg or "all", link_id=link_id)
         q = (request.query_params.get("search") or "").strip()
         if q:
-            qs = qs.filter(email__icontains=q)
+            qs = qs.filter(Q(email__icontains=q) | Q(name__icontains=q) | Q(company_name__icontains=q))
         page = self.paginate_queryset(qs)
         if page is not None:
             return self.get_paginated_response(CampaignRecipientSerializer(page, many=True).data)
@@ -631,50 +745,260 @@ class MarketingCampaignViewSet(ModuleViewSet):
         if not (has_permission(request.user, MARKETING, EXPORT) or has_permission(request.user, MARKETING, VIEW)):
             raise PermissionDenied("Permission denied.")
         camp = self.get_object()
+        seg = (request.query_params.get("segment") or "all").strip().lower()
+        qs = self._filter_recipients_by_segment(camp.recipients.all(), seg)
         buf = io.StringIO()
         writer = csv.writer(buf)
-        writer.writerow(["Email", "Name", "Company", "Status", "Error", "Sent At"])
-        for r in camp.recipients.all().iterator():
+        writer.writerow(["Email", "Name", "Company", "Status", "Delivery Outcome", "SMTP Code", "Opens", "Clicks", "Error", "Sent At"])
+        for r in qs.iterator():
             writer.writerow([
                 r.email,
                 r.name,
                 r.company_name,
                 r.status,
+                r.delivery_outcome,
+                r.smtp_code,
+                r.opened_count,
+                r.clicked_count,
                 r.error_message,
                 r.sent_at.isoformat() if r.sent_at else "",
             ])
         resp = HttpResponse(buf.getvalue(), content_type="text/csv; charset=utf-8")
-        resp["Content-Disposition"] = f'attachment; filename="campaign_{camp.id}_delivery.csv"'
+        resp["Content-Disposition"] = f'attachment; filename="campaign_{camp.id}_{seg}.csv"'
         return resp
 
     @action(detail=True, methods=["get"])
     def analytics(self, request, pk=None):
         camp = self.get_object()
-        links = CampaignTrackedLink.objects.filter(campaign=camp).order_by("-total_clicks", "id")
-        top_engaged = (
-            camp.recipients.filter(Q(opened_count__gt=0) | Q(clicked_count__gt=0) | Q(unsubscribed_at__isnull=False))
-            .select_related("client")
-            .order_by("-clicked_count", "-opened_count", "-last_clicked_at", "-last_opened_at")[:60]
+        return Response(build_individual_campaign_analytics(camp))
+
+    @action(detail=True, methods=["post"])
+    def rerun(self, request, pk=None):
+        """Re-run an entire campaign or launch a targeted follow-up wave on unopened/warm/clicked/failed contacts."""
+        self._require_submit(request.user)
+        orig = self.get_object()
+        org = request.organization
+        segment = (request.data.get("segment") or "all").strip().lower()
+        if segment not in ("all", "unopened", "opened_no_click", "clicked", "failed"):
+            return Response({"detail": "Invalid segment. Use all, unopened, opened_no_click, clicked, or failed."}, status=400)
+
+        launch_now = str(request.data.get("launch_now", "true")).lower() in ("true", "1", "yes")
+        template_id = request.data.get("template")
+        tpl = (
+            EmailTemplate.objects.filter(id=template_id, organization=org).first()
+            if template_id
+            else orig.template
         )
-        recent_events = (
-            EmailTrackingEvent.objects.filter(campaign=camp)
-            .select_related("recipient", "tracked_link")
-            .order_by("-created_at")[:50]
+        html_content = (tpl.html_content if tpl else orig.html_snapshot) or ""
+        if not html_content.strip():
+            return Response({"detail": "No HTML template content available to re-run this campaign."}, status=400)
+
+        src_qs = self._filter_recipients_by_segment(orig.recipients.all(), segment)
+        suppressed = set(MarketingSuppression.objects.filter(organization=org).values_list("email", flat=True))
+        blocked_domains = set(MarketingDomainBlock.objects.filter(organization=org).values_list("domain", flat=True))
+
+        recipients_to_clone = []
+        seen = set()
+        for r in src_qs.iterator(chunk_size=500):
+            em = (r.email or "").strip().lower()
+            if not em or em in seen or em in suppressed or is_domain_or_role_blocked(em, blocked_domains)[0]:
+                continue
+            seen.add(em)
+            recipients_to_clone.append(r)
+
+        if not recipients_to_clone:
+            return Response({"detail": f"No eligible recipients found for segment '{segment}'."}, status=400)
+
+        seg_labels = {
+            "all": "Re-Run",
+            "unopened": "Follow-Up (Unopened)",
+            "opened_no_click": "Follow-Up (Warm Opened)",
+            "clicked": "Follow-Up (Hot Clickers)",
+            "failed": "Retry Run",
+        }
+        new_name = (request.data.get("name") or f"{orig.name} — {seg_labels.get(segment, 'Re-Run')}").strip()[:200]
+        new_subj = (request.data.get("subject") or orig.subject).strip()[:255]
+        try:
+            delay_seconds = max(0.0, min(60.0, float(request.data.get("delay_seconds", orig.delay_seconds or 2.0))))
+        except (TypeError, ValueError):
+            delay_seconds = float(orig.delay_seconds or 2.0)
+
+        scheduled_for = None
+        sched_raw = (request.data.get("scheduled_for") or "").strip()
+        if sched_raw and not launch_now:
+            parsed_sched = parse_datetime(sched_raw)
+            if parsed_sched:
+                if timezone.is_naive(parsed_sched):
+                    parsed_sched = timezone.make_aware(parsed_sched, timezone.get_current_timezone())
+                scheduled_for = parsed_sched
+
+        init_status = (
+            MarketingCampaign.STATUS_SENDING
+            if launch_now
+            else (MarketingCampaign.STATUS_SCHEDULED if scheduled_for else MarketingCampaign.STATUS_DRAFT)
         )
-        device_breakdown = list(
-            EmailTrackingEvent.objects.filter(campaign=camp)
-            .values("device_type")
-            .annotate(count=Count("id"))
-        )
-        return Response(
-            {
-                "campaign": MarketingCampaignSerializer(camp).data,
-                "tracked_links": CampaignTrackedLinkSerializer(links, many=True).data,
-                "top_engaged_recipients": CampaignRecipientSerializer(top_engaged, many=True).data,
-                "recent_events": EmailTrackingEventSerializer(recent_events, many=True).data,
-                "device_breakdown": device_breakdown,
-            }
-        )
+
+        with transaction.atomic():
+            new_camp = MarketingCampaign.objects.create(
+                organization=org,
+                campaign_type=MarketingCampaign.TYPE_RERUN if segment == "all" else MarketingCampaign.TYPE_FOLLOWUP,
+                parent_campaign=orig,
+                rerun_segment=segment,
+                template=tpl,
+                template_name_snapshot=(tpl.name if tpl else orig.template_name_snapshot),
+                html_snapshot=html_content,
+                name=new_name,
+                subject=new_subj,
+                reply_to=orig.reply_to,
+                cc_emails=orig.cc_emails,
+                bcc_emails=orig.bcc_emails,
+                disable_cc=orig.disable_cc,
+                delay_seconds=delay_seconds,
+                track_opens=orig.track_opens,
+                track_clicks=orig.track_clicks,
+                include_unsubscribe=orig.include_unsubscribe,
+                tracking_base_url=resolve_tracking_base_url(request=request),
+                status=init_status,
+                scheduled_for=scheduled_for,
+                total_recipients=len(recipients_to_clone),
+                attachment_file=orig.attachment_file,
+                attachment_name=orig.attachment_name,
+                started_at=timezone.now() if launch_now else None,
+                created_by=request.user,
+                updated_by=request.user,
+            )
+            CampaignRecipient.objects.bulk_create(
+                [
+                    CampaignRecipient(
+                        campaign=new_camp,
+                        email=r.email.strip().lower(),
+                        name=r.name,
+                        company_name=r.company_name,
+                        client_id=r.client_id,
+                        lead_id=r.lead_id,
+                    )
+                    for r in recipients_to_clone
+                ],
+                batch_size=500,
+            )
+
+        self._log("create", new_camp)
+        if launch_now:
+            dispatch_campaign_async(new_camp.id)
+
+        return Response(MarketingCampaignSerializer(new_camp).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["get"], url_path="clone-payload")
+    def clone_payload(self, request, pk=None):
+        """Return settings and active emails to load an existing campaign into Send Campaign composer."""
+        camp = self.get_object()
+        org = request.organization
+        suppressed = set(MarketingSuppression.objects.filter(organization=org).values_list("email", flat=True))
+        recs = [
+            r
+            for r in camp.recipients.all()[:500]
+            if r.email.lower() not in suppressed
+        ]
+        manual_emails = ", ".join(r.email for r in recs if not r.client_id and not r.lead_id)
+        return Response({
+            "campaign_id": camp.id,
+            "name": f"{camp.name} (Copy)",
+            "template": camp.template_id,
+            "subject": camp.subject,
+            "reply_to": camp.reply_to,
+            "cc_emails": camp.cc_emails,
+            "bcc_emails": camp.bcc_emails,
+            "disable_cc": camp.disable_cc,
+            "delay_seconds": str(camp.delay_seconds),
+            "track_opens": camp.track_opens,
+            "track_clicks": camp.track_clicks,
+            "include_unsubscribe": camp.include_unsubscribe,
+            "client_ids": [r.client_id for r in recs if r.client_id],
+            "lead_ids": [r.lead_id for r in recs if r.lead_id],
+            "manual_emails": manual_emails,
+            "total_eligible": len(recs),
+        })
+
+    @action(detail=True, methods=["post"], url_path="save-segment-group")
+    def save_segment_group(self, request, pk=None):
+        """Save recipients of any campaign analytics segment straight into a reusable MarketingLeadGroup."""
+        if not (request.user.is_superuser or has_permission(request.user, MARKETING, ADD)):
+            raise PermissionDenied("Add permission on Marketing is required.")
+        camp = self.get_object()
+        org = request.organization
+        segment = (request.data.get("segment") or "clicked").strip().lower()
+        group_id = request.data.get("group_id")
+        group_name = (request.data.get("group_name") or "").strip()
+
+        if group_id:
+            group = MarketingLeadGroup.objects.filter(id=group_id, organization=org).first()
+            if not group:
+                return Response({"detail": "Lead group not found."}, status=404)
+        else:
+            if not group_name:
+                group_name = f"{camp.name[:80]} — {segment.replace('_', ' ').title()}"
+            group, _ = MarketingLeadGroup.objects.get_or_create(
+                organization=org,
+                name=group_name[:150],
+                defaults={"color": request.data.get("color") or "#881337", "created_by": request.user, "updated_by": request.user},
+            )
+
+        recs = list(self._filter_recipients_by_segment(camp.recipients.all(), segment))
+        lead_ids_to_add = []
+        for r in recs:
+            if r.lead_id:
+                lead_ids_to_add.append(r.lead_id)
+            else:
+                lead_obj, _ = MarketingLead.objects.get_or_create(
+                    organization=org,
+                    email=r.email.strip().lower(),
+                    defaults={
+                        "name": r.name[:160],
+                        "company_name": r.company_name[:200],
+                        "list_name": f"Campaign: {camp.name[:80]}",
+                        "engagement_score": (
+                            MarketingLead.SCORE_HOT
+                            if r.clicked_count > 0 or r.opened_count >= 3
+                            else (MarketingLead.SCORE_WARM if r.opened_count > 0 else MarketingLead.SCORE_COLD)
+                        ),
+                        "created_by": request.user,
+                        "updated_by": request.user,
+                    },
+                )
+                r.lead_id = lead_obj.id
+                r.save(update_fields=["lead"])
+                lead_ids_to_add.append(lead_obj.id)
+
+        if lead_ids_to_add:
+            group.leads.add(*lead_ids_to_add)
+
+        return Response({
+            "group_id": group.id,
+            "group_name": group.name,
+            "added_count": len(lead_ids_to_add),
+        })
+
+    @action(detail=False, methods=["post"], url_path="check-dns")
+    def check_dns(self, request):
+        org = request.organization
+        sender = (org.smtp_from_email or org.smtp_user or org.contact_email or "").strip()
+        dom = extract_email_domain(sender)
+        if not dom:
+            return Response({"detail": "Configure From Email in Settings first."}, status=400)
+        return Response(check_domain_dns_auth(dom))
+
+    @action(detail=False, methods=["post"], url_path="test-imap")
+    def test_imap(self, request):
+        self._require_submit(request.user)
+        try:
+            return Response(test_org_imap(request.organization))
+        except Exception as exc:
+            return Response({"ok": False, "detail": str(exc)}, status=400)
+
+    @action(detail=False, methods=["post"], url_path="sync-signals")
+    def sync_signals(self, request):
+        self._require_submit(request.user)
+        return Response(sync_org_imap_campaign_signals(request.organization))
 
 
 class MarketingSuppressionViewSet(ModuleViewSet):
@@ -709,7 +1033,7 @@ class MarketingSuppressionViewSet(ModuleViewSet):
 
 class MarketingLeadViewSet(ModuleViewSet):
     module_name = MARKETING
-    queryset = MarketingLead.objects.select_related("created_by").all()
+    queryset = MarketingLead.objects.select_related("created_by", "last_campaign").prefetch_related("groups").all()
     serializer_class = MarketingLeadSerializer
     parser_classes = [MultiPartParser, FormParser, JSONParser]
     search_fields = ["email", "name", "company_name", "phone", "city", "country", "list_name", "tags"]
@@ -724,6 +1048,9 @@ class MarketingLeadViewSet(ModuleViewSet):
         list_name = (params.get("list_name") or "").strip()
         if list_name:
             qs = qs.filter(list_name=list_name)
+        lead_group = (params.get("lead_group") or "").strip()
+        if lead_group and lead_group.isdigit():
+            qs = qs.filter(groups__id=int(lead_group))
         send_status = (params.get("send_status") or "").strip()
         if send_status == "never_sent":
             qs = qs.filter(emails_sent_count=0)
@@ -733,6 +1060,45 @@ class MarketingLeadViewSet(ModuleViewSet):
         if engagement in ("hot", "warm", "cold"):
             qs = qs.filter(engagement_score=engagement)
         return qs
+
+    @action(detail=True, methods=["get"])
+    def activity(self, request, pk=None):
+        """Return complete email dispatch & open/click timeline for a single lead."""
+        lead = self.get_object()
+        deliveries = (
+            CampaignRecipient.objects.filter(Q(lead=lead) | Q(campaign__organization=request.organization, email__iexact=lead.email))
+            .select_related("campaign")
+            .order_by("-id")[:30]
+        )
+        events = (
+            EmailTrackingEvent.objects.filter(recipient__in=deliveries)
+            .select_related("campaign", "tracked_link", "recipient")
+            .order_by("-created_at")[:50]
+        )
+        return Response({
+            "lead": MarketingLeadSerializer(lead).data,
+            "deliveries": [
+                {
+                    "id": d.id,
+                    "campaign_id": d.campaign_id,
+                    "campaign_name": d.campaign.name,
+                    "campaign_type": d.campaign.campaign_type,
+                    "subject": d.campaign.subject,
+                    "status": d.status,
+                    "delivery_outcome": d.delivery_outcome,
+                    "smtp_code": d.smtp_code,
+                    "error_message": d.error_message,
+                    "opened_count": d.opened_count,
+                    "clicked_count": d.clicked_count,
+                    "sent_at": d.sent_at,
+                    "first_opened_at": d.first_opened_at,
+                    "last_clicked_at": d.last_clicked_at,
+                    "auto_reply_subject": d.auto_reply_subject,
+                }
+                for d in deliveries
+            ],
+            "events": EmailTrackingEventSerializer(events, many=True).data,
+        })
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -1042,6 +1408,135 @@ class MarketingLeadViewSet(ModuleViewSet):
             return Response({"detail": str(exc)}, status=400)
 
 
+class MarketingLeadGroupViewSet(ModuleViewSet):
+    """Saved reusable groups of MarketingLead contacts."""
+
+    module_name = MARKETING
+    queryset = (
+        MarketingLeadGroup.objects.annotate(leads_count=Count("leads", distinct=True))
+        .order_by("name")
+        .all()
+    )
+    serializer_class = MarketingLeadGroupSerializer
+    search_fields = ["name", "description"]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        _deny_portal_client(request.user)
+
+    def check_permissions(self, request):
+        # Allow users with MARKETING EDIT (or ADD) to add/remove/sync members on groups
+        if getattr(self, "action", None) in ("add_leads", "remove_leads", "set_leads", "member_ids"):
+            if not request.user or not request.user.is_authenticated:
+                self.permission_denied(request)
+            if not (request.user.is_superuser or has_permission(request.user, MARKETING, VIEW)):
+                self.permission_denied(request, message="Marketing view permission is required.")
+            return
+        super().check_permissions(request)
+
+    @action(detail=True, methods=["get"], url_path="member-ids")
+    def member_ids(self, request, pk=None):
+        group = self.get_object()
+        return Response({"lead_ids": list(group.leads.values_list("id", flat=True))})
+
+    @action(detail=True, methods=["post"], url_path="set-leads")
+    def set_leads(self, request, pk=None):
+        if not (
+            request.user.is_superuser
+            or has_permission(request.user, MARKETING, EDIT)
+            or has_permission(request.user, MARKETING, ADD)
+        ):
+            raise PermissionDenied("Edit or Add permission on Marketing is required.")
+        group = self.get_object()
+        org = request.organization
+        lead_ids = _parse_id_list(request.data, "lead_ids")
+        valid_ids = list(MarketingLead.objects.filter(organization=org, id__in=lead_ids).values_list("id", flat=True))
+        group.leads.set(valid_ids)
+        refetched = self.get_queryset().filter(id=group.id).first() or group
+        return Response({"count": len(valid_ids), "group": MarketingLeadGroupSerializer(refetched).data})
+
+    @action(detail=True, methods=["post"], url_path="add-leads")
+    def add_leads(self, request, pk=None):
+        if not (request.user.is_superuser or has_permission(request.user, MARKETING, EDIT) or has_permission(request.user, MARKETING, ADD)):
+            raise PermissionDenied("Permission required.")
+        group = self.get_object()
+        org = request.organization
+        lead_ids = _parse_id_list(request.data, "lead_ids")
+        if lead_ids:
+            qs = MarketingLead.objects.filter(organization=org, id__in=lead_ids)
+        else:
+            qs = MarketingLead.objects.filter(organization=org)
+            list_name = (request.data.get("list_name") or "").strip()
+            send_status = (request.data.get("send_status") or "").strip()
+            engagement = (request.data.get("engagement") or "").strip()
+            search_q = (request.data.get("search") or "").strip()
+            if list_name:
+                qs = qs.filter(list_name=list_name)
+            if send_status == "never_sent":
+                qs = qs.filter(emails_sent_count=0)
+            elif send_status in ("sent", "failed"):
+                qs = qs.filter(last_send_status=send_status)
+            if engagement in ("hot", "warm", "cold"):
+                qs = qs.filter(engagement_score=engagement)
+            if search_q:
+                qs = qs.filter(
+                    Q(email__icontains=search_q)
+                    | Q(name__icontains=search_q)
+                    | Q(company_name__icontains=search_q)
+                    | Q(list_name__icontains=search_q)
+                    | Q(tags__icontains=search_q)
+                )
+        ids_to_add = list(qs.values_list("id", flat=True))
+        if ids_to_add:
+            group.leads.add(*ids_to_add)
+        group.refresh_from_db()
+        refetched = self.get_queryset().filter(id=group.id).first() or group
+        return Response({"added": len(ids_to_add), "group": MarketingLeadGroupSerializer(refetched).data})
+
+    @action(detail=True, methods=["post"], url_path="remove-leads")
+    def remove_leads(self, request, pk=None):
+        if not (request.user.is_superuser or has_permission(request.user, MARKETING, EDIT) or has_permission(request.user, MARKETING, DELETE)):
+            raise PermissionDenied("Permission required.")
+        group = self.get_object()
+        lead_ids = _parse_id_list(request.data, "lead_ids")
+        if lead_ids:
+            group.leads.remove(*lead_ids)
+        refetched = self.get_queryset().filter(id=group.id).first() or group
+        return Response({"removed": len(lead_ids), "group": MarketingLeadGroupSerializer(refetched).data})
+
+
+class MarketingDomainBlockViewSet(ModuleViewSet):
+    """Organization-level restricted domain blocklist."""
+
+    module_name = MARKETING
+    queryset = MarketingDomainBlock.objects.all()
+    serializer_class = MarketingDomainBlockSerializer
+    search_fields = ["domain", "notes"]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        _deny_portal_client(request.user)
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        domain = serializer.validated_data["domain"]
+        obj, created = MarketingDomainBlock.objects.update_or_create(
+            organization=request.organization,
+            domain=domain,
+            defaults={
+                "reason": serializer.validated_data.get("reason", MarketingDomainBlock.REASON_POLICY),
+                "notes": serializer.validated_data.get("notes", ""),
+                "created_by": request.user,
+            },
+        )
+        self._log("create" if created else "update", obj)
+        return Response(
+            MarketingDomainBlockSerializer(obj).data,
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
+
+
 class AutomationRuleViewSet(ModuleViewSet):
     """Manage CRM-wide & Marketing Auto-Replies, Reminders, and WhatsApp Queue."""
 
@@ -1126,13 +1621,20 @@ class AutomationRuleViewSet(ModuleViewSet):
 
     @action(detail=False, methods=["get"])
     def logs(self, request):
-        qs = AutomationExecutionLog.objects.filter(organization=request.organization).select_related("rule")
+        qs = (
+            AutomationExecutionLog.objects.filter(organization=request.organization)
+            .select_related("rule")
+            .order_by("-created_at", "-id")
+        )
         st = (request.query_params.get("status") or "").strip()
         if st:
             qs = qs.filter(status=st)
         ch = (request.query_params.get("channel") or "").strip()
         if ch:
             qs = qs.filter(channel=ch)
+        page = self.paginate_queryset(qs)
+        if page is not None:
+            return self.get_paginated_response(AutomationExecutionLogSerializer(page, many=True).data)
         return Response(AutomationExecutionLogSerializer(qs[:120], many=True).data)
 
     @action(detail=False, methods=["post"], url_path="mark-manual-sent")
@@ -1199,6 +1701,7 @@ def cron_tick_view(request):
     if not expected or supplied != expected:
         return Response({"detail": "Invalid cron token."}, status=403)
     summary = run_due_automations()
+    summary["scheduled_campaigns_dispatched"] = dispatch_due_scheduled_campaigns()
     return Response(summary)
 
 

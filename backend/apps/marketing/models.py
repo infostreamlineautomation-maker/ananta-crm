@@ -102,6 +102,7 @@ class MarketingCampaign(AuditedModel):
     """Bulk or single-send email marketing campaign dispatched safely outside HTTP workers."""
 
     STATUS_DRAFT = "draft"
+    STATUS_SCHEDULED = "scheduled"
     STATUS_SENDING = "sending"
     STATUS_PAUSED = "paused"
     STATUS_COMPLETED = "completed"
@@ -110,6 +111,7 @@ class MarketingCampaign(AuditedModel):
 
     STATUS_CHOICES = [
         (STATUS_DRAFT, "Draft"),
+        (STATUS_SCHEDULED, "Scheduled"),
         (STATUS_SENDING, "Sending"),
         (STATUS_PAUSED, "Paused"),
         (STATUS_COMPLETED, "Completed"),
@@ -117,11 +119,31 @@ class MarketingCampaign(AuditedModel):
         (STATUS_CANCELLED, "Cancelled"),
     ]
 
+    TYPE_BULK = "bulk"
+    TYPE_RERUN = "rerun"
+    TYPE_FOLLOWUP = "followup"
+    TYPE_DIRECT = "direct"
+    TYPE_CHOICES = [
+        (TYPE_BULK, "Bulk Campaign"),
+        (TYPE_RERUN, "Re-Run Campaign"),
+        (TYPE_FOLLOWUP, "Segment Follow-Up"),
+        (TYPE_DIRECT, "1-to-1 Lead Mail"),
+    ]
+
     organization = models.ForeignKey(
         "organizations.Organization",
         on_delete=models.CASCADE,
         related_name="marketing_campaigns",
     )
+    campaign_type = models.CharField(max_length=20, choices=TYPE_CHOICES, default=TYPE_BULK)
+    parent_campaign = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="followups",
+    )
+    rerun_segment = models.CharField(max_length=32, blank=True)
     template = models.ForeignKey(
         EmailTemplate,
         null=True,
@@ -130,6 +152,7 @@ class MarketingCampaign(AuditedModel):
         related_name="campaigns",
     )
     template_name_snapshot = models.CharField(max_length=160, blank=True)
+    html_snapshot = models.TextField(blank=True)
     name = models.CharField(max_length=200)
     subject = models.CharField(max_length=255)
     reply_to = models.EmailField(blank=True)
@@ -139,9 +162,15 @@ class MarketingCampaign(AuditedModel):
     delay_seconds = models.DecimalField(max_digits=4, decimal_places=1, default=2.0)
 
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_DRAFT)
+    scheduled_for = models.DateTimeField(null=True, blank=True)
     total_recipients = models.PositiveIntegerField(default=0)
     sent_count = models.PositiveIntegerField(default=0)
     failed_count = models.PositiveIntegerField(default=0)
+    skipped_count = models.PositiveIntegerField(default=0)
+    policy_blocked_count = models.PositiveIntegerField(default=0)
+    spam_rejected_count = models.PositiveIntegerField(default=0)
+    bounced_count = models.PositiveIntegerField(default=0)
+    auto_replied_count = models.PositiveIntegerField(default=0)
 
     # Zero-lag tracking settings & aggregates
     track_opens = models.BooleanField(default=True)
@@ -152,6 +181,7 @@ class MarketingCampaign(AuditedModel):
     total_opens_count = models.PositiveIntegerField(default=0)
     unique_clicks_count = models.PositiveIntegerField(default=0)
     total_clicks_count = models.PositiveIntegerField(default=0)
+    bot_filtered_clicks_count = models.PositiveIntegerField(default=0)
     unsubscribed_count = models.PositiveIntegerField(default=0)
 
     attachment_file = models.FileField(upload_to="marketing/attachments/", null=True, blank=True)
@@ -165,6 +195,7 @@ class MarketingCampaign(AuditedModel):
         ordering = ["-created_at"]
         indexes = [
             models.Index(fields=["organization", "status", "-created_at"], name="mkt_cmp_org_st_idx"),
+            models.Index(fields=["organization", "campaign_type", "-created_at"], name="mkt_cmp_org_type_idx"),
         ]
 
     def __str__(self):
@@ -184,6 +215,30 @@ class CampaignRecipient(models.Model):
         (STATUS_SENT, "Sent"),
         (STATUS_FAILED, "Failed"),
         (STATUS_SKIPPED, "Skipped"),
+    ]
+
+    OUTCOME_PENDING = "pending"
+    OUTCOME_ACCEPTED = "accepted"
+    OUTCOME_DOMAIN_BLOCKED = "domain_blocked"
+    OUTCOME_SUPPRESSED = "suppressed"
+    OUTCOME_NOT_ALLOWED = "not_allowed_policy"
+    OUTCOME_SPAM_REJECTED = "spam_rejected"
+    OUTCOME_BOUNCED_HARD = "bounced_hard"
+    OUTCOME_BOUNCED_SOFT = "bounced_soft"
+    OUTCOME_AUTO_REPLIED = "auto_replied"
+    OUTCOME_FAILED = "failed"
+
+    OUTCOME_CHOICES = [
+        (OUTCOME_PENDING, "Pending"),
+        (OUTCOME_ACCEPTED, "Accepted (250 OK)"),
+        (OUTCOME_DOMAIN_BLOCKED, "Domain Not Allowed (Pre-Blocked)"),
+        (OUTCOME_SUPPRESSED, "Unsubscribed / Suppressed"),
+        (OUTCOME_NOT_ALLOWED, "Not Allowed by Recipient Policy"),
+        (OUTCOME_SPAM_REJECTED, "Rejected as Spam (5xx)"),
+        (OUTCOME_BOUNCED_HARD, "Hard Bounced (Invalid Email)"),
+        (OUTCOME_BOUNCED_SOFT, "Soft Bounced / Temporary"),
+        (OUTCOME_AUTO_REPLIED, "Auto-Replied (OOO / System)"),
+        (OUTCOME_FAILED, "Send Error"),
     ]
 
     campaign = models.ForeignKey(
@@ -209,8 +264,15 @@ class CampaignRecipient(models.Model):
         related_name="campaign_deliveries",
     )
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_PENDING)
+    delivery_outcome = models.CharField(max_length=25, choices=OUTCOME_CHOICES, default=OUTCOME_PENDING)
+    smtp_code = models.CharField(max_length=12, blank=True)
+    outbound_message_id = models.CharField(max_length=255, blank=True, db_index=True)
     error_message = models.TextField(blank=True)
     sent_at = models.DateTimeField(null=True, blank=True)
+
+    auto_reply_subject = models.CharField(max_length=255, blank=True)
+    auto_reply_snippet = models.CharField(max_length=400, blank=True)
+    auto_reply_at = models.DateTimeField(null=True, blank=True)
 
     tracking_token = models.UUIDField(default=uuid.uuid4, unique=True, db_index=True)
     opened_count = models.PositiveIntegerField(default=0)
@@ -221,12 +283,18 @@ class CampaignRecipient(models.Model):
     last_clicked_at = models.DateTimeField(null=True, blank=True)
     unsubscribed_at = models.DateTimeField(null=True, blank=True)
 
+    def save(self, *args, **kwargs):
+        if self.email:
+            self.email = self.email.strip().lower()
+        super().save(*args, **kwargs)
+
     class Meta:
         ordering = ["id"]
         unique_together = ("campaign", "email")
         indexes = [
             models.Index(fields=["campaign", "status"], name="mkt_rec_cmp_st_idx"),
             models.Index(fields=["campaign", "sent_at"], name="mkt_rec_cmp_snt_idx"),
+            models.Index(fields=["campaign", "delivery_outcome"], name="mkt_rec_cmp_out_idx"),
         ]
 
     def __str__(self):
@@ -292,6 +360,13 @@ class MarketingLead(AuditedModel):
     last_sent_at = models.DateTimeField(null=True, blank=True)
     last_send_status = models.CharField(max_length=20, blank=True)
     last_send_error = models.TextField(blank=True)
+    last_campaign = models.ForeignKey(
+        MarketingCampaign,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="last_targeted_leads",
+    )
 
     SCORE_COLD, SCORE_WARM, SCORE_HOT = "cold", "warm", "hot"
     ENGAGEMENT_CHOICES = [
@@ -351,6 +426,7 @@ class EmailTrackingEvent(models.Model):
     )
     event_type = models.CharField(max_length=20, choices=EVENT_CHOICES)
     device_type = models.CharField(max_length=20, default=DEVICE_UNKNOWN)
+    is_bot_suspected = models.BooleanField(default=False)
     ip_hash = models.CharField(max_length=64, blank=True)
     user_agent = models.CharField(max_length=255, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -494,3 +570,67 @@ class AutomationExecutionLog(models.Model):
 
     def __str__(self):
         return f"{self.channel}:{self.recipient} [{self.status}]"
+
+
+class MarketingLeadGroup(AuditedModel):
+    """Saved reusable groups of MarketingLead contacts for instant campaign targeting."""
+
+    organization = models.ForeignKey(
+        "organizations.Organization",
+        on_delete=models.CASCADE,
+        related_name="marketing_lead_groups",
+    )
+    name = models.CharField(max_length=150)
+    description = models.TextField(blank=True)
+    color = models.CharField(max_length=30, blank=True, default="#881337")
+    leads = models.ManyToManyField(MarketingLead, blank=True, related_name="groups")
+
+    class Meta:
+        ordering = ["name"]
+        unique_together = ("organization", "name")
+
+    def __str__(self):
+        return f"{self.organization.slug}: {self.name}"
+
+
+class MarketingDomainBlock(models.Model):
+    """Organization-level domain blocklist (domains that forbid marketing emails)."""
+
+    REASON_POLICY = "policy_not_allowed"
+    REASON_SPAM = "spam_risk"
+    REASON_INTERNAL = "internal_domain"
+    REASON_MANUAL = "manual"
+    REASON_CHOICES = [
+        (REASON_POLICY, "Marketing Not Allowed (Policy)"),
+        (REASON_SPAM, "Spam Rejection / Risk"),
+        (REASON_INTERNAL, "Internal / Restricted Domain"),
+        (REASON_MANUAL, "Manual Block"),
+    ]
+
+    organization = models.ForeignKey(
+        "organizations.Organization",
+        on_delete=models.CASCADE,
+        related_name="marketing_blocked_domains",
+    )
+    domain = models.CharField(max_length=190)
+    reason = models.CharField(max_length=30, choices=REASON_CHOICES, default=REASON_POLICY)
+    notes = models.CharField(max_length=255, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def save(self, *args, **kwargs):
+        if self.domain:
+            self.domain = self.domain.strip().lower().lstrip("@")
+        super().save(*args, **kwargs)
+
+    class Meta:
+        ordering = ["domain"]
+        unique_together = ("organization", "domain")
+
+    def __str__(self):
+        return f"{self.organization.slug}: @{self.domain}"

@@ -447,9 +447,11 @@ export function DateRangePicker({ dateFrom, dateTo, onChange, className }: DateP
 
 export function DatePresets({ dateFrom, dateTo, onChange, className }: DatePresetsProps) {
   return (
-    <div className={clsx("flex flex-wrap items-center gap-2", className)}>
-      <DatePresetPills dateFrom={dateFrom} dateTo={dateTo} onChange={onChange} />
-      <DateRangePicker dateFrom={dateFrom} dateTo={dateTo} onChange={onChange} />
+    <div className={clsx("flex flex-wrap xl:flex-nowrap items-center gap-2", className)}>
+      <DatePresetPills dateFrom={dateFrom} dateTo={dateTo} onChange={onChange} className="shrink-0" />
+      <div className="shrink-0">
+        <DateRangePicker dateFrom={dateFrom} dateTo={dateTo} onChange={onChange} />
+      </div>
     </div>
   );
 }
