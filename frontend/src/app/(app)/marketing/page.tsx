@@ -768,6 +768,9 @@ export default function MarketingPage() {
 
   function openCampaignAnalytics(camp: MarketingCampaign) {
     setAnalyticsCampaign(camp);
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
   }
 
   function openRerunModal(camp: MarketingCampaign, defaultSeg = "unopened") {
@@ -1030,8 +1033,23 @@ export default function MarketingPage() {
         </div>
       )}
 
-      {/* Navigation Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {analyticsCampaign ? (
+        <CampaignAnalyticsModal
+          campaign={analyticsCampaign}
+          backLabel={tab === "dashboard" ? "Dashboard" : "Campaigns"}
+          canSubmit={canSubmit}
+          canAdd={canAdd}
+          onClose={() => setAnalyticsCampaign(null)}
+          onRequestRerun={(c, seg) => {
+            setAnalyticsCampaign(null);
+            openRerunModal(c, seg);
+          }}
+          onGroupCreated={loadWorkspace}
+        />
+      ) : (
+        <>
+          {/* Navigation Tabs */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex rounded-xl border border-border bg-white p-1 shadow-2xs flex-wrap">
           {(
             [
@@ -2751,18 +2769,8 @@ export default function MarketingPage() {
           </Card>
         </div>
       )}
-
-      <CampaignAnalyticsModal
-        campaign={analyticsCampaign}
-        canSubmit={canSubmit}
-        canAdd={canAdd}
-        onClose={() => setAnalyticsCampaign(null)}
-        onRequestRerun={(c, seg) => {
-          setAnalyticsCampaign(null);
-          openRerunModal(c, seg);
-        }}
-        onGroupCreated={loadWorkspace}
-      />
+        </>
+      )}
 
       <CampaignRerunModal
         campaign={rerunCampaign}

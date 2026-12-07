@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import {
   AlertTriangle,
+  ArrowLeft,
   BarChart3,
   Download,
   ExternalLink,
@@ -17,7 +18,6 @@ import {
   Search,
   ShieldAlert,
   Smartphone,
-  X,
 } from "lucide-react";
 import { apiFetch, ApiError, getApiBaseUrl, Paginated } from "@/lib/api";
 import {
@@ -47,6 +47,7 @@ const SEGMENT_TABS = [
 
 interface CampaignAnalyticsModalProps {
   campaign: MarketingCampaign | null;
+  backLabel?: string;
   canSubmit: boolean;
   canAdd: boolean;
   onClose: () => void;
@@ -56,6 +57,7 @@ interface CampaignAnalyticsModalProps {
 
 export function CampaignAnalyticsModal({
   campaign,
+  backLabel = "Campaigns",
   canSubmit,
   canAdd,
   onClose,
@@ -187,26 +189,37 @@ export function CampaignAnalyticsModal({
   const segCounts = data?.segment_counts || {};
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs">
-      <Card className="w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden p-0 shadow-2xl">
-        {/* Top Modal Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3.5 bg-white">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <BarChart3 className="h-4 w-4 text-primary-500 shrink-0" />
-              <h3 className="text-sm font-extrabold text-ink truncate">{camp.name}</h3>
-              {camp.parent_campaign_name && (
-                <span className="rounded bg-slate-100 px-2 py-0.5 text-[10.5px] font-semibold text-slate-600">
-                  From: {camp.parent_campaign_name}
-                </span>
-              )}
+    <div className="flex flex-col gap-4 w-full min-w-0">
+      <Card className="w-full min-w-0 overflow-hidden p-0 border border-border shadow-xs">
+        {/* Top Panel Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4 bg-white">
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={onClose}
+              className="shrink-0"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to {backLabel}
+            </Button>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <BarChart3 className="h-4 w-4 text-primary-500 shrink-0" />
+                <h2 className="text-base font-extrabold text-ink truncate">{camp.name}</h2>
+                {camp.parent_campaign_name && (
+                  <span className="rounded bg-slate-100 px-2 py-0.5 text-[10.5px] font-semibold text-slate-600">
+                    From: {camp.parent_campaign_name}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-ink-muted truncate mt-0.5">{camp.subject}</p>
             </div>
-            <p className="text-xs text-ink-muted truncate">{camp.subject}</p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <Button type="button" variant="secondary" size="sm" onClick={loadAnalytics} disabled={loading}>
-              <RefreshCw className={clsx("h-3.5 w-3.5", loading && "animate-spin")} />
+              <RefreshCw className={clsx("h-3.5 w-3.5", loading && "animate-spin")} /> Refresh
             </Button>
             {canSubmit && (
               <Button
@@ -218,18 +231,11 @@ export function CampaignAnalyticsModal({
                 <RotateCcw className="h-3.5 w-3.5" /> Re-Run / Follow-Up
               </Button>
             )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg p-1.5 text-ink-faint hover:bg-surface-sunken hover:text-ink"
-            >
-              <X className="h-4 w-4" />
-            </button>
           </div>
         </div>
 
         {/* Sub-Tabs */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-sunken/40 px-5 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-sunken/40 px-5 py-2.5">
           <div className="flex flex-wrap gap-1.5 text-xs font-bold">
             {(
               [
@@ -266,8 +272,8 @@ export function CampaignAnalyticsModal({
           </a>
         </div>
 
-        {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto p-5 flex flex-col gap-5 bg-surface-sunken/25">
+        {/* Panel Content */}
+        <div className="p-5 flex flex-col gap-5 bg-surface-sunken/25 min-w-0">
           {loading && !data ? (
             <div className="p-12 text-center text-xs text-ink-muted">
               <Loader2 className="mx-auto mb-2 h-6 w-6 animate-spin text-primary-500" />
@@ -337,8 +343,8 @@ export function CampaignAnalyticsModal({
                   </div>
 
                   {/* Funnel & Follow-Up Shortcuts + Hourly Velocity Chart */}
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                    <div className="lg:col-span-6 rounded-xl border border-border bg-white p-4 flex flex-col gap-3">
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-w-0">
+                    <div className="lg:col-span-6 min-w-0 rounded-xl border border-border bg-white p-4 flex flex-col gap-3">
                       <h4 className="text-xs font-extrabold text-ink">Campaign Cohort Funnel &amp; Quick Follow-Ups</h4>
                       <div className="flex flex-col gap-2.5">
                         {[
@@ -374,10 +380,10 @@ export function CampaignAnalyticsModal({
                       </div>
                     </div>
 
-                    <div className="lg:col-span-6 rounded-xl border border-border bg-white p-4 flex flex-col justify-between gap-3">
-                      <div className="flex items-center justify-between">
-                        <h4 className="text-xs font-extrabold text-ink">Engagement Velocity Over Time</h4>
-                        <div className="flex items-center gap-3 text-[10.5px] font-semibold">
+                    <div className="lg:col-span-6 min-w-0 overflow-hidden rounded-xl border border-border bg-white p-4 flex flex-col justify-between gap-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="text-xs font-extrabold text-ink truncate">Engagement Velocity Over Time</h4>
+                        <div className="flex items-center gap-3 text-[10.5px] font-semibold shrink-0">
                           <span className="inline-flex items-center gap-1 text-emerald-700">
                             <span className="h-2 w-2 rounded-full bg-emerald-500" /> Opens
                           </span>
@@ -390,26 +396,28 @@ export function CampaignAnalyticsModal({
                       {timelineBars.length === 0 ? (
                         <p className="p-8 text-center text-xs text-ink-muted">No engagement timeline yet.</p>
                       ) : (
-                        <div className="flex items-end gap-1.5 h-32 pt-4">
-                          {timelineBars.map((b) => (
-                            <div
-                              key={b.label}
-                              className="flex-1 flex flex-col items-center justify-end gap-1 h-full group"
-                              title={`${b.label}: ${b.opens} opens, ${b.clicks} clicks`}
-                            >
-                              <div className="w-full flex items-end justify-center gap-0.5 h-24">
-                                <div
-                                  className="w-2 rounded-t bg-emerald-400 transition-all"
-                                  style={{ height: `${Math.max(b.opens > 0 ? 8 : 2, b.openH)}%` }}
-                                />
-                                <div
-                                  className="w-2 rounded-t bg-primary-500 transition-all"
-                                  style={{ height: `${Math.max(b.clicks > 0 ? 8 : 0, b.clickH)}%` }}
-                                />
+                        <div className="w-full overflow-x-auto pb-1">
+                          <div className="flex items-end gap-1.5 h-32 pt-4 min-w-max">
+                            {timelineBars.map((b) => (
+                              <div
+                                key={b.label}
+                                className="w-7 shrink-0 flex flex-col items-center justify-end gap-1 h-full group"
+                                title={`${b.label}: ${b.opens} opens, ${b.clicks} clicks`}
+                              >
+                                <div className="w-full flex items-end justify-center gap-0.5 h-24">
+                                  <div
+                                    className="w-2 rounded-t bg-emerald-400 transition-all"
+                                    style={{ height: `${Math.max(b.opens > 0 ? 8 : 2, b.openH)}%` }}
+                                  />
+                                  <div
+                                    className="w-2 rounded-t bg-primary-500 transition-all"
+                                    style={{ height: `${Math.max(b.clicks > 0 ? 8 : 0, b.clickH)}%` }}
+                                  />
+                                </div>
+                                <span className="text-[9px] text-ink-faint whitespace-nowrap">{b.label}</span>
                               </div>
-                              <span className="text-[9px] text-ink-faint truncate max-w-full">{b.label}</span>
-                            </div>
-                          ))}
+                            ))}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -485,8 +493,8 @@ export function CampaignAnalyticsModal({
                   </div>
 
                   {/* Most Engaged & Recent Events */}
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    <div className="rounded-xl border border-border bg-white overflow-hidden">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 min-w-0">
+                    <div className="rounded-xl border border-border bg-white overflow-hidden min-w-0">
                       <div className="px-4 py-2.5 border-b border-border bg-surface-sunken/40 text-xs font-bold text-ink">
                         Most Engaged Recipients ({data.top_engaged_recipients.length})
                       </div>
@@ -514,7 +522,7 @@ export function CampaignAnalyticsModal({
                       )}
                     </div>
 
-                    <div className="rounded-xl border border-border bg-white overflow-hidden">
+                    <div className="rounded-xl border border-border bg-white overflow-hidden min-w-0">
                       <div className="px-4 py-2.5 border-b border-border bg-surface-sunken/40 text-xs font-bold text-ink">
                         Recent Activity Stream ({data.recent_events.length})
                       </div>
