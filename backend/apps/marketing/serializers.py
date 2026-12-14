@@ -174,6 +174,7 @@ class CampaignRecipientSerializer(serializers.ModelSerializer):
             "client",
             "client_name",
             "lead",
+            "source",
             "status",
             "delivery_outcome",
             "smtp_code",
@@ -304,6 +305,11 @@ class MarketingLeadSerializer(serializers.ModelSerializer):
     created_by_name = serializers.CharField(source="created_by.get_full_name", read_only=True, default="")
     last_campaign_name = serializers.CharField(source="last_campaign.name", read_only=True, default="")
     groups = serializers.SerializerMethodField()
+    group_ids = serializers.ListField(
+        child=serializers.IntegerField(),
+        required=False,
+        write_only=True,
+    )
 
     class Meta:
         model = MarketingLead
@@ -330,6 +336,7 @@ class MarketingLeadSerializer(serializers.ModelSerializer):
             "last_clicked_at",
             "engagement_score",
             "groups",
+            "group_ids",
             "created_by_name",
             "created_at",
             "updated_at",
@@ -358,6 +365,26 @@ class MarketingLeadSerializer(serializers.ModelSerializer):
 
     def validate_email(self, value):
         return (value or "").strip().lower()
+
+    def create(self, validated_data):
+        group_ids = validated_data.pop("group_ids", None)
+        instance = super().create(validated_data)
+        if group_ids is not None:
+            valid_groups = MarketingLeadGroup.objects.filter(
+                organization=instance.organization, id__in=group_ids
+            )
+            instance.groups.set(valid_groups)
+        return instance
+
+    def update(self, instance, validated_data):
+        group_ids = validated_data.pop("group_ids", None)
+        instance = super().update(instance, validated_data)
+        if group_ids is not None:
+            valid_groups = MarketingLeadGroup.objects.filter(
+                organization=instance.organization, id__in=group_ids
+            )
+            instance.groups.set(valid_groups)
+        return instance
 
 
 class MarketingLeadGroupSerializer(serializers.ModelSerializer):

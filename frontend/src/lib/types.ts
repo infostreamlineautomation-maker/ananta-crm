@@ -967,6 +967,7 @@ export interface CampaignRecipientItem {
   client: number | null;
   client_name?: string;
   lead?: number | null;
+  source?: "lead_group" | "lead_book" | "crm_client" | "manual" | "csv" | string;
   status: "pending" | "sent" | "failed" | "skipped";
   delivery_outcome?: string;
   smtp_code?: string;
@@ -1095,6 +1096,7 @@ export interface ExcelPreviewResponse {
 }
 
 export interface LeadImportSummary {
+  import_batch_id?: number;
   list_name: string;
   created_count: number;
   updated_count: number;
@@ -1103,6 +1105,17 @@ export interface LeadImportSummary {
   duplicate_in_file_count: number;
   invalid_count: number;
   invalid_samples: string[];
+  groups_added_count?: number;
+}
+
+export interface RecentLeadImportBatch {
+  id: number;
+  file_name: string;
+  list_name: string;
+  created_count: number;
+  updated_count: number;
+  created_at: string | null;
+  groups_linked_count: number;
 }
 
 export interface CampaignTrackedLink {
@@ -1141,6 +1154,15 @@ export interface CampaignAnalyticsResponse {
     open_rate: number;
     click_rate: number;
     spam_risk_flag: boolean;
+  }[];
+  source_breakdown?: {
+    source: string;
+    label: string;
+    targeted: number;
+    accepted: number;
+    opened: number;
+    clicked: number;
+    failed: number;
   }[];
   tracked_links: CampaignTrackedLink[];
   top_engaged_recipients: CampaignRecipientItem[];

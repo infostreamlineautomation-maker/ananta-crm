@@ -288,7 +288,8 @@ def _send_via_open_smtp(server, org, msg: MIMEMultipart, envelope_recipients: li
 def send_single_test_email(
     *,
     org,
-    template,
+    template=None,
+    html_content: str = "",
     recipient_email: str,
     subject: str,
     user=None,
@@ -301,13 +302,14 @@ def send_single_test_email(
     sender_name = summary["from_name"] or org.name
     reply_to = summary["reply_to"] or sender_email
 
-    rendered_html = render_personalized_html(template.html_content, org_name=org.name)
+    raw_html = (html_content or (template.html_content if template else "") or "").strip()
+    rendered_html = render_personalized_html(raw_html, org_name=org.name)
     plain = html_to_plain_text(rendered_html)
     msg = build_rfc_message(
         sender_name=sender_name,
         sender_email=sender_email,
         recipient_email=recipient_email,
-        subject=subject or template.default_subject or f"{org.name} Campaign Preview",
+        subject=subject or (template.default_subject if template else "") or f"{org.name} Campaign Preview",
         html_content=rendered_html,
         plain_content=plain,
         reply_to=reply_to,

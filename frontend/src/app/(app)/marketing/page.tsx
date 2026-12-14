@@ -8,6 +8,7 @@ import {
   Ban,
   BarChart3,
   Calendar,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -16,6 +17,7 @@ import {
   Eye,
   FileCode2,
   FileSpreadsheet,
+  FolderPlus,
   History,
   Layers,
   LayoutDashboard,
@@ -24,6 +26,7 @@ import {
   Monitor,
   Paperclip,
   Pause,
+  PenLine,
   Play,
   Plus,
   RefreshCw,
@@ -48,6 +51,7 @@ import {
   DnsCheckResponse,
   MarketingCampaign,
   MarketingDomainBlockItem,
+  MarketingLeadGroupItem,
   MarketingLeadItem,
   MarketingSuppressionItem,
   MarketingTemplate,
@@ -62,6 +66,10 @@ import { AutomationsTab } from "@/components/marketing/AutomationsTab";
 import { MarketingDashboardTab } from "@/components/marketing/MarketingDashboardTab";
 import { CampaignAnalyticsModal } from "@/components/marketing/CampaignAnalyticsModal";
 import { CampaignRerunModal } from "@/components/marketing/CampaignRerunModal";
+import {
+  CustomMailComposerModal,
+  wrapCustomHtmlForPreview,
+} from "@/components/marketing/CustomMailComposerModal";
 
 type TabKey = "dashboard" | "send" | "leads" | "templates" | "campaigns" | "automations" | "suppressions";
 
@@ -105,6 +113,12 @@ export default function MarketingPage() {
   const [blockSearch, setBlockSearch] = useState("");
 
   // Composer state
+  const [contentMode, setContentMode] = useState<"template" | "custom">("template");
+  const [customHtml, setCustomHtml] = useState("");
+  const [customModalOpen, setCustomModalOpen] = useState(false);
+  const [tplDropdownOpen, setTplDropdownOpen] = useState(false);
+  const [tplDropdownSearch, setTplDropdownSearch] = useState("");
+  const tplDropdownRef = useRef<HTMLDivElement>(null);
   const [selectedTemplateId, setSelectedTemplateId] = useState<number | null>(null);
   const [campaignName, setCampaignName] = useState("");
   const [subject, setSubject] = useState("");
@@ -127,7 +141,10 @@ export default function MarketingPage() {
   const [selectedLeadGroupIds, setSelectedLeadGroupIds] = useState<number[]>([]);
   const [clientSearch, setClientSearch] = useState("");
   const [clientPickerPage, setClientPickerPage] = useState(1);
+  const [showCrmClientsDrawer, setShowCrmClientsDrawer] = useState(false);
   const [manualEmails, setManualEmails] = useState("");
+  const [manualEmailInput, setManualEmailInput] = useState("");
+  const [saveManualToLeads, setSaveManualToLeads] = useState(true);
 
   // Excel Leads Book target inside Send Campaign
   const [leadTargetMode, setLeadTargetMode] = useState<"none" | "selected" | "all" | "filtered">("none");
@@ -174,6 +191,11 @@ export default function MarketingPage() {
   const [scopeLeadsLoading, setScopeLeadsLoading] = useState(false);
   const [excludedEmails, setExcludedEmails] = useState<string[]>([]);
   const [showExcludedInModal, setShowExcludedInModal] = useState(false);
+  const [showPreviewGroupBox, setShowPreviewGroupBox] = useState(false);
+  const [previewTargetGroupIds, setPreviewTargetGroupIds] = useState<number[]>([]);
+  const [quickGroupName, setQuickGroupName] = useState("");
+  const [creatingQuickGroup, setCreatingQuickGroup] = useState(false);
+  const [assigningPreviewGroups, setAssigningPreviewGroups] = useState(false);
 
   // Suppression & Blocked Domains quick add
   const [newSuppressEmail, setNewSuppressEmail] = useState("");
@@ -191,8 +213,8 @@ export default function MarketingPage() {
   const canDelete = Boolean(user?.is_superuser) || can(MODULES.MARKETING, "delete");
   const canSubmit = Boolean(user?.is_superuser) || can(MODULES.MARKETING, "submit");
 
-  const loadWorkspace = useCallback(async () => {
-    setLoading(true);
+  const loadWorkspace = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setLoading(true);
     setErrorMsg(null);
     try {
       const ws = await apiFetch<MarketingWorkspace>("/api/marketing/workspace/");
@@ -208,11 +230,12 @@ export default function MarketingPage() {
         setSubject((prev) => prev || def.default_subject || `${ws.organization.name} Updates`);
       } else {
         setSelectedTemplateId(null);
+        setContentMode("custom");
       }
     } catch (err) {
       setErrorMsg(err instanceof ApiError ? err.message : "Could not load Marketing workspace.");
     } finally {
-      setLoading(false);
+      if (!opts?.silent) setLoading(false);
     }
   }, [user?.email]);
 
@@ -302,6 +325,24 @@ export default function MarketingPage() {
     return () => clearInterval(timer);
   }, [hasSendingCampaign, canView, loadCampaigns]);
 
+  useEffect(() => {
+    if (!tplDropdownOpen) return;
+    function handleOutsideClick(e: MouseEvent) {
+      if (tplDropdownRef.current && !tplDropdownRef.current.contains(e.target as Node)) {
+        setTplDropdownOpen(false);
+      }
+    }
+    function handleEsc(e: KeyboardEvent) {
+      if (e.key === "Escape") setTplDropdownOpen(false);
+    }
+    document.addEventListener("mousedown", handleOutsideClick);
+    document.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("keydown", handleEsc);
+    };
+  }, [tplDropdownOpen]);
+
   const activeTemplate = useMemo(
     () => workspace?.templates.find((t) => t.id === selectedTemplateId) || workspace?.templates[0] || null,
     [workspace, selectedTemplateId]
@@ -319,12 +360,73 @@ export default function MarketingPage() {
     );
   }, [workspace?.clients, clientSearch]);
 
-  const manualEmailsCount = useMemo(() => {
-    return manualEmails
-      .split(/[\r\n,;]+/)
-      .map((s) => s.trim())
-      .filter((s) => s.includes("@") && s.includes(".")).length;
+  const dropdownFilteredTemplates = useMemo(() => {
+    const list = workspace?.templates || [];
+    const q = tplDropdownSearch.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (t) =>
+        t.name.toLowerCase().includes(q) ||
+        t.file_name.toLowerCase().includes(q) ||
+        (t.default_subject || "").toLowerCase().includes(q)
+    );
+  }, [workspace?.templates, tplDropdownSearch]);
+
+  const manualEmailList = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of manualEmails.split(/[\r\n,;\s]+/)) {
+      const clean = raw.trim().toLowerCase();
+      if (clean && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean) && !seen.has(clean)) {
+        seen.add(clean);
+        out.push(clean);
+      }
+    }
+    return out;
   }, [manualEmails]);
+
+  const manualEmailsCount = manualEmailList.length;
+
+  const suppressedEmailSet = useMemo(
+    () => new Set(suppressions.map((s) => s.email.trim().toLowerCase())),
+    [suppressions]
+  );
+
+  const blockedDomainSet = useMemo(
+    () => new Set(blockedDomains.map((d) => d.domain.trim().toLowerCase())),
+    [blockedDomains]
+  );
+
+  function addManualEmailsFromText(raw: string): boolean {
+    const tokens = raw
+      .split(/[\r\n,;\s]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    if (tokens.length === 0) return false;
+    const valid: string[] = [];
+    const invalid: string[] = [];
+    for (const tok of tokens) {
+      if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(tok)) {
+        valid.push(tok);
+      } else {
+        invalid.push(tok);
+      }
+    }
+    if (valid.length > 0) {
+      const merged = Array.from(new Set([...manualEmailList, ...valid]));
+      setManualEmails(merged.join("\n"));
+    }
+    if (invalid.length > 0) {
+      toast.error(`Skipped invalid email${invalid.length > 1 ? "s" : ""}: ${invalid.slice(0, 3).join(", ")}`);
+    }
+    return valid.length > 0;
+  }
+
+  function removeManualEmail(emailToRemove: string) {
+    const target = emailToRemove.toLowerCase();
+    const next = manualEmailList.filter((e) => e !== target);
+    setManualEmails(next.join("\n"));
+  }
 
   const excludedLeadCount = useMemo(() => {
     if (leadTargetMode !== "all" && leadTargetMode !== "filtered") return 0;
@@ -383,6 +485,9 @@ export default function MarketingPage() {
     setRecipientsModalSearch("");
     setRecipientsModalPage(1);
     setShowExcludedInModal(false);
+    setShowPreviewGroupBox(false);
+    setPreviewTargetGroupIds([]);
+    setQuickGroupName("");
     setRecipientsModalOpen(true);
     const shouldFetchScope = leadTargetMode === "all" || leadTargetMode === "filtered";
     const shouldFetchLeadGroups = selectedLeadGroupIds.length > 0;
@@ -427,6 +532,67 @@ export default function MarketingPage() {
       setGroupLeadsPreview([]);
     }
   }, [leadTargetMode, leadFilterConfig, selectedLeadGroupIds]);
+
+  async function handleQuickCreatePreviewGroup() {
+    const trimmed = quickGroupName.trim();
+    if (!trimmed) return;
+    setCreatingQuickGroup(true);
+    try {
+      const created = await apiFetch<MarketingLeadGroupItem>("/api/marketing/lead-groups/", {
+        method: "POST",
+        body: JSON.stringify({ name: trimmed }),
+      });
+      setQuickGroupName("");
+      setPreviewTargetGroupIds((prev) => (prev.includes(created.id) ? prev : [...prev, created.id]));
+      await loadWorkspace({ silent: true });
+      toast.success(`Group "${created.name}" created.`);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not create group.");
+    } finally {
+      setCreatingQuickGroup(false);
+    }
+  }
+
+  async function handleAssignPreviewContactsToGroups() {
+    if (previewTargetGroupIds.length === 0) {
+      toast.error("Select at least one group first.");
+      return;
+    }
+    const excludedSet = new Set(excludedEmails.map((e) => e.toLowerCase()));
+    const targetContacts = resolvedPreviewContacts.filter((c) => !excludedSet.has(c.email.toLowerCase()));
+    if (targetContacts.length === 0) {
+      toast.error("No contacts available to add.");
+      return;
+    }
+    setAssigningPreviewGroups(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; contacts_count: number; groups_count: number }>(
+        "/api/marketing/lead-groups/assign-contacts/",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            group_ids: previewTargetGroupIds,
+            contacts: targetContacts.map((c) => ({
+              lead_id: c.leadId,
+              email: c.email,
+              name: c.name,
+              company_name: c.company,
+              phone: c.phone,
+              list_name: c.listName,
+            })),
+          }),
+        }
+      );
+      await loadWorkspace({ silent: true });
+      setShowPreviewGroupBox(false);
+      setPreviewTargetGroupIds([]);
+      toast.success(`Added ${res.contacts_count} contact(s) to ${res.groups_count} group(s).`);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not add contacts to group.");
+    } finally {
+      setAssigningPreviewGroups(false);
+    }
+  }
 
   const resolvedPreviewContacts = useMemo(() => {
     const items: {
@@ -502,7 +668,7 @@ export default function MarketingPage() {
       });
     }
 
-    for (const tok of manualEmails.split(/[\r\n,;]+/).map((s) => s.trim())) {
+    for (const tok of manualEmails.split(/[\r\n,;\s]+/).map((s) => s.trim())) {
       if (!tok.includes("@") || !tok.includes(".")) continue;
       const em = tok.toLowerCase();
       if (seen.has(em)) continue;
@@ -531,6 +697,7 @@ export default function MarketingPage() {
     leadTargetMode,
     selectedBookLeads,
     scopeLeadsPreview,
+    groupLeadsPreview,
     selectedClientIds,
     selectedGroupIds,
     workspace?.client_groups,
@@ -639,13 +806,23 @@ export default function MarketingPage() {
 
   async function handleSendTestEmail(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeTemplate) return;
+    const isCustom = contentMode === "custom";
+    if (isCustom && !customHtml.trim()) {
+      toast.error("Please write custom email content first.");
+      return;
+    }
+    if (!isCustom && !activeTemplate) return;
     setSendingTest(true);
     try {
       const fd = new FormData();
-      fd.append("template", String(activeTemplate.id));
+      if (isCustom) {
+        fd.append("custom_html", customHtml);
+        fd.append("subject", subject.trim() || "Test Custom Email");
+      } else {
+        fd.append("template", String(activeTemplate!.id));
+        fd.append("subject", subject.trim() || activeTemplate!.default_subject || "Test Campaign Email");
+      }
       fd.append("recipient_email", testTargetEmail.trim());
-      fd.append("subject", subject.trim() || activeTemplate.default_subject || "Test Campaign Email");
       if (attachmentFile) fd.append("attachment", attachmentFile);
 
       const res = await apiFetch<{ detail: string }>("/api/marketing/campaigns/send-test/", {
@@ -662,23 +839,49 @@ export default function MarketingPage() {
   }
 
   async function handleCreateCampaign(launchNow: boolean, isScheduled = false) {
-    if (!activeTemplate) {
-      toast.error("Please add a template first.");
+    const isCustom = contentMode === "custom";
+    if (isCustom && !customHtml.trim()) {
+      toast.error("Please write custom email content using Write Custom Mail first.");
+      setCustomModalOpen(true);
       return;
     }
-    if (estimatedRecipientsCount === 0) {
-      toast.error("Select Lead Groups, Leads Book contacts, CRM clients, or enter recipient emails.");
+    if (!isCustom && !activeTemplate) {
+      toast.error("Please select an HTML template or switch to Write Custom Mail.");
+      return;
+    }
+
+    // Commit any typed email sitting inside the manual chip input
+    let finalManualList = [...manualEmailList];
+    const pendingRaw = manualEmailInput.trim();
+    if (pendingRaw) {
+      const extraValid = pendingRaw
+        .split(/[\r\n,;\s]+/)
+        .map((s) => s.trim().toLowerCase())
+        .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s));
+      if (extraValid.length > 0) {
+        finalManualList = Array.from(new Set([...finalManualList, ...extraValid]));
+        setManualEmails(finalManualList.join("\n"));
+        setManualEmailInput("");
+      }
+    }
+
+    const effectiveEstimatedTotal =
+      estimatedRecipientsCount + Math.max(0, finalManualList.length - manualEmailList.length);
+
+    if (effectiveEstimatedTotal === 0) {
+      toast.error("Select Lead Groups, Leads Book contacts, CRM clients, or add manual recipient emails.");
       return;
     }
     if (isScheduled && !scheduledFor) {
       toast.error("Please select a date & time to schedule this campaign.");
       return;
     }
+    const contentLabel = isCustom ? "Custom Email" : activeTemplate!.name;
     if (
       launchNow &&
-      estimatedRecipientsCount > 10 &&
+      effectiveEstimatedTotal > 10 &&
       !window.confirm(
-        `Launch email campaign to ${estimatedRecipientsCount} recipient(s) using "${activeTemplate.name}"?`
+        `Launch email campaign to ${effectiveEstimatedTotal} recipient(s) using "${contentLabel}"?`
       )
     ) {
       return;
@@ -687,9 +890,16 @@ export default function MarketingPage() {
     setLaunching(true);
     try {
       const fd = new FormData();
-      fd.append("template", String(activeTemplate.id));
-      fd.append("name", campaignName.trim() || `${activeTemplate.name} (${new Date().toLocaleDateString("en-IN")})`);
-      fd.append("subject", subject.trim() || activeTemplate.default_subject || `${workspace?.organization.name} Updates`);
+      if (isCustom) {
+        fd.append("custom_html", customHtml);
+        fd.append("custom_template_name", "Custom Email");
+        fd.append("name", campaignName.trim() || `Custom Email (${new Date().toLocaleDateString("en-IN")})`);
+        fd.append("subject", subject.trim() || `${workspace?.organization.name || "Company"} Updates`);
+      } else {
+        fd.append("template", String(activeTemplate!.id));
+        fd.append("name", campaignName.trim() || `${activeTemplate!.name} (${new Date().toLocaleDateString("en-IN")})`);
+        fd.append("subject", subject.trim() || activeTemplate!.default_subject || `${workspace?.organization.name} Updates`);
+      }
       if (replyTo.trim()) fd.append("reply_to", replyTo.trim());
       if (ccEmails.trim()) fd.append("cc_emails", ccEmails.trim());
       if (bccEmails.trim()) fd.append("bcc_emails", bccEmails.trim());
@@ -718,7 +928,10 @@ export default function MarketingPage() {
       if (selectedClientIds.length > 0) fd.append("client_ids", JSON.stringify(selectedClientIds));
       if (selectedGroupIds.length > 0) fd.append("group_ids", JSON.stringify(selectedGroupIds));
       if (excludedEmails.length > 0) fd.append("excluded_emails", JSON.stringify(excludedEmails));
-      if (manualEmails.trim()) fd.append("manual_emails", manualEmails);
+      if (finalManualList.length > 0) {
+        fd.append("manual_emails", finalManualList.join("\n"));
+        fd.append("save_manual_to_leads", saveManualToLeads ? "true" : "false");
+      }
       if (attachmentFile) fd.append("attachment", attachmentFile);
 
       const res = await apiFetch<MarketingCampaign & { suppressed_skipped?: number; domain_blocked_skipped?: number }>(
@@ -738,6 +951,7 @@ export default function MarketingPage() {
       );
       setCampaignName("");
       setManualEmails("");
+      setManualEmailInput("");
       setSelectedClientIds([]);
       setSelectedGroupIds([]);
       setSelectedLeadGroupIds([]);
@@ -745,6 +959,9 @@ export default function MarketingPage() {
       setSelectedBookLeads([]);
       setExcludedEmails([]);
       setScheduleSend(false);
+      if (finalManualList.length > 0 && saveManualToLeads) {
+        await loadWorkspace();
+      }
       setScheduledFor("");
       setAttachmentFile(null);
       await loadCampaigns();
@@ -783,6 +1000,7 @@ export default function MarketingPage() {
       const res = await apiFetch<{
         name: string;
         template: number | null;
+        custom_html?: string;
         subject: string;
         reply_to: string;
         cc_emails: string;
@@ -798,7 +1016,13 @@ export default function MarketingPage() {
       }>(`/api/marketing/campaigns/${camp.id}/clone-payload/`);
 
       setCampaignName(res.name);
-      if (res.template) setSelectedTemplateId(res.template);
+      if (res.template) {
+        setSelectedTemplateId(res.template);
+        setContentMode("template");
+      } else if (res.custom_html) {
+        setCustomHtml(res.custom_html);
+        setContentMode("custom");
+      }
       setSubject(res.subject);
       setReplyTo(res.reply_to || "");
       setCcEmails(res.cc_emails || "");
@@ -810,6 +1034,7 @@ export default function MarketingPage() {
       setIncludeUnsubscribe(res.include_unsubscribe);
       setSelectedClientIds(res.client_ids || []);
       setManualEmails(res.manual_emails || "");
+      setManualEmailInput("");
       if (res.lead_ids && res.lead_ids.length > 0) {
         const leadsPage = await apiFetch<Paginated<MarketingLeadItem>>("/api/marketing/leads/?page_size=200");
         const leadSet = new Set(res.lead_ids);
@@ -935,7 +1160,7 @@ export default function MarketingPage() {
     return (
       <Card className="p-10 text-center">
         <p className="text-sm font-bold text-rose-600">{errorMsg || "Unable to load Marketing module."}</p>
-        <Button type="button" variant="secondary" size="sm" className="mt-4" onClick={loadWorkspace}>
+        <Button type="button" variant="secondary" size="sm" className="mt-4" onClick={() => loadWorkspace()}>
           Retry
         </Button>
       </Card>
@@ -999,7 +1224,7 @@ export default function MarketingPage() {
               Verify SMTP
             </Button>
           )}
-          {hasTemplates && canSubmit && (
+          {canSubmit && (hasTemplates || customHtml.trim().length > 0) && (
             <Button
               type="button"
               variant="secondary"
@@ -1113,100 +1338,234 @@ export default function MarketingPage() {
       {/* TAB 1: SEND CAMPAIGN (OR EMPTY TEMPLATE PROMPT FOR ANANTA) */}
       {tab === "send" && (
         <>
-          {!hasTemplates ? (
-            <Card className="p-12 text-center border-2 border-dashed border-border">
-              <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-50 text-amber-600 border border-amber-200">
-                <FileCode2 className="h-7 w-7" />
-              </div>
-              <h2 className="text-lg font-extrabold text-ink">
-                No email template added for {orgName}
-              </h2>
-              <p className="mx-auto mt-1.5 max-w-md text-xs text-ink-muted leading-relaxed">
-                Email sending is locked until an HTML marketing template is configured for{" "}
-                <strong>{orgName}</strong>. Upload an <code className="font-mono">.html</code> template
-                file and it will be saved automatically to <code className="font-mono">email_templates</code>.
-              </p>
-              <div className="mt-5 flex items-center justify-center gap-3">
-                {canAdd ? (
-                  <Button type="button" variant="primary" onClick={() => openUploadModal()}>
-                    <Upload className="h-4 w-4" /> Please Add / Upload HTML Template
-                  </Button>
-                ) : (
-                  <span className="text-xs font-semibold text-ink-faint">
-                    Contact an Administrator to upload a template for {orgName}.
-                  </span>
-                )}
-                {!workspace.smtp.configured && (
-                  <Link href="/settings?tab=email">
-                    <Button type="button" variant="secondary">
-                      <Settings className="h-4 w-4" /> Configure SMTP
-                    </Button>
-                  </Link>
-                )}
-              </div>
-            </Card>
-          ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              {/* Left Column: Campaign Settings & Audience */}
-              <div className="lg:col-span-6 flex flex-col gap-4">
-                <Card className="p-5 flex flex-col gap-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <h2 className="text-sm font-extrabold text-ink">1. Choose Template &amp; Email Details</h2>
-                    {workspace.templates.length > 1 && (
-                      <span className="text-[11px] font-semibold text-primary-600">
-                        {workspace.templates.length} templates available
-                      </span>
-                    )}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            {/* Left Column: Campaign Settings & Audience */}
+            <div className="lg:col-span-6 flex flex-col gap-4">
+              <Card className="p-5 flex flex-col gap-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-extrabold text-ink">1. Email Content &amp; Details</h2>
+                  <div className="inline-flex rounded-lg border border-border bg-surface-sunken/50 p-0.5 text-xs font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setContentMode("template")}
+                      className={clsx(
+                        "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors cursor-pointer",
+                        contentMode === "template"
+                          ? "bg-white text-primary-600 shadow-2xs"
+                          : "text-ink-muted hover:text-ink"
+                      )}
+                    >
+                      <FileCode2 className="h-3.5 w-3.5" />
+                      Saved Templates {hasTemplates ? `(${workspace.templates.length})` : ""}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContentMode("custom");
+                        if (!customHtml.trim()) {
+                          setCustomModalOpen(true);
+                        }
+                      }}
+                      className={clsx(
+                        "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors cursor-pointer",
+                        contentMode === "custom"
+                          ? "bg-white text-primary-600 shadow-2xs"
+                          : "text-ink-muted hover:text-ink"
+                      )}
+                    >
+                      <PenLine className="h-3.5 w-3.5" />
+                      Write Custom Mail
+                    </button>
                   </div>
+                </div>
 
-                  {workspace.templates.length > 1 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {workspace.templates.map((t) => {
-                        const chosen = t.id === activeTemplate?.id;
-                        return (
-                          <button
-                            key={t.id}
-                            type="button"
-                            onClick={() => {
-                              setSelectedTemplateId(t.id);
-                              if (t.default_subject) setSubject(t.default_subject);
-                            }}
-                            className={clsx(
-                              "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer transition-colors",
-                              chosen
-                                ? "bg-primary-500 border-primary-500 text-white shadow-2xs"
-                                : "bg-white border-border text-ink hover:bg-surface-hover"
-                            )}
-                          >
-                            <FileCode2 className="h-3 w-3" />
-                            <span>{t.name}</span>
-                          </button>
-                        );
-                      })}
+                {contentMode === "template" ? (
+                  !hasTemplates ? (
+                    <div className="rounded-xl border border-dashed border-border bg-surface-sunken/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-ink">No saved HTML templates for {orgName}</p>
+                        <p className="mt-0.5 text-[11px] text-ink-muted">
+                          Upload an <code className="font-mono">.html</code> template or compose a custom email directly.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {canAdd && (
+                          <Button type="button" variant="secondary" size="sm" onClick={() => openUploadModal()}>
+                            <Upload className="h-3.5 w-3.5" /> Upload Template
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          onClick={() => {
+                            setContentMode("custom");
+                            setCustomModalOpen(true);
+                          }}
+                        >
+                          <PenLine className="h-3.5 w-3.5" /> Write Custom Mail
+                        </Button>
+                      </div>
                     </div>
-                  )}
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div ref={tplDropdownRef} className="relative">
+                        <label className="block text-xs font-semibold text-ink-muted mb-1">
+                          HTML Template
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setTplDropdownOpen((o) => !o)}
+                          aria-expanded={tplDropdownOpen}
+                          className={clsx(
+                            "h-9 w-full rounded-lg border bg-white px-3 text-left text-xs font-semibold text-ink flex items-center justify-between gap-2 transition-colors cursor-pointer",
+                            tplDropdownOpen
+                              ? "border-primary-500 ring-2 ring-primary-500/20"
+                              : "border-border hover:border-border-strong"
+                          )}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <FileCode2 className="h-3.5 w-3.5 text-primary-600 shrink-0" />
+                            <span className="truncate">
+                              {activeTemplate ? activeTemplate.name : "Select HTML template..."}
+                            </span>
+                          </span>
+                          <ChevronDown
+                            className={clsx(
+                              "h-3.5 w-3.5 text-ink-faint shrink-0 transition-transform",
+                              tplDropdownOpen && "rotate-180"
+                            )}
+                          />
+                        </button>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-ink-muted mb-1">
-                        HTML Template
-                      </label>
-                      <select
-                        value={activeTemplate?.id || ""}
-                        onChange={(e) => {
-                          const id = Number(e.target.value);
-                          setSelectedTemplateId(id);
-                          const chosen = workspace.templates.find((t) => t.id === id);
-                          if (chosen?.default_subject) setSubject(chosen.default_subject);
-                        }}
-                        className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs font-semibold text-ink"
+                        {tplDropdownOpen && (
+                          <div className="absolute left-0 right-0 z-30 mt-1.5 rounded-xl border border-border bg-white shadow-xl overflow-hidden">
+                            {workspace.templates.length > 4 && (
+                              <div className="border-b border-border/70 p-2 bg-surface-sunken/30">
+                                <div className="relative">
+                                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" />
+                                  <input
+                                    type="text"
+                                    value={tplDropdownSearch}
+                                    onChange={(e) => setTplDropdownSearch(e.target.value)}
+                                    placeholder="Search templates..."
+                                    className="h-8 w-full rounded-lg border border-border bg-white pl-8 pr-2.5 text-xs text-ink outline-none focus:border-primary-500"
+                                  />
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="max-h-60 overflow-y-auto divide-y divide-border/50">
+                              {dropdownFilteredTemplates.length === 0 ? (
+                                <p className="px-3 py-4 text-center text-xs text-ink-faint">
+                                  No templates match "{tplDropdownSearch}".
+                                </p>
+                              ) : (
+                                dropdownFilteredTemplates.map((t) => {
+                                  const selected = t.id === activeTemplate?.id;
+                                  return (
+                                    <button
+                                      key={t.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedTemplateId(t.id);
+                                        setContentMode("template");
+                                        if (t.default_subject) setSubject(t.default_subject);
+                                        setTplDropdownOpen(false);
+                                        setTplDropdownSearch("");
+                                      }}
+                                      className={clsx(
+                                        "w-full px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer",
+                                        selected ? "bg-primary-50/70" : "hover:bg-surface-hover"
+                                      )}
+                                    >
+                                      <div className="min-w-0">
+                                        <div className="flex items-center gap-1.5">
+                                          <span className="text-xs font-bold text-ink truncate">{t.name}</span>
+                                          {t.is_default && (
+                                            <span className="rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-700 shrink-0">
+                                              Default
+                                            </span>
+                                          )}
+                                        </div>
+                                        <p className="font-mono text-[10.5px] text-ink-faint truncate">
+                                          {t.file_name}
+                                        </p>
+                                      </div>
+                                      {selected && <Check className="h-3.5 w-3.5 text-primary-600 shrink-0" />}
+                                    </button>
+                                  );
+                                })
+                              )}
+                            </div>
+
+                            <div className="border-t border-border bg-surface-sunken/30 p-1.5 flex items-center justify-between gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTplDropdownOpen(false);
+                                  setTplDropdownSearch("");
+                                  setContentMode("custom");
+                                  setCustomModalOpen(true);
+                                }}
+                                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-bold text-primary-600 hover:bg-primary-50 cursor-pointer"
+                              >
+                                <PenLine className="h-3.5 w-3.5" /> + Write Custom Mail...
+                              </button>
+                              {canAdd && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setTplDropdownOpen(false);
+                                    openUploadModal();
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold text-ink-muted hover:bg-surface-hover cursor-pointer"
+                                  title="Upload new .html file"
+                                >
+                                  <Upload className="h-3 w-3" /> Upload
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-ink-muted mb-1">
+                          Campaign Label
+                        </label>
+                        <input
+                          type="text"
+                          value={campaignName}
+                          onChange={(e) => setCampaignName(e.target.value)}
+                          placeholder="e.g. December Export Outreach"
+                          className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs text-ink"
+                        />
+                      </div>
+                    </div>
+                  )
+                ) : (
+                  <div className="flex flex-col gap-3">
+                    <div className="rounded-xl border border-primary-200 bg-primary-50/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-ink flex items-center gap-1.5">
+                          <PenLine className="h-3.5 w-3.5 text-primary-600" />
+                          {customHtml.trim() ? "Custom Email Content Ready" : "Custom Email Composer"}
+                        </p>
+                        <p className="text-[11px] text-ink-muted truncate">
+                          {customHtml.trim()
+                            ? `${customHtml.replace(/<[^>]+>/g, " ").trim().slice(0, 80) || "HTML body ready"}...`
+                            : "Compose a rich custom email with merge tags, tracked CTA buttons, or raw HTML."}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant={customHtml.trim() ? "secondary" : "primary"}
+                        size="sm"
+                        onClick={() => setCustomModalOpen(true)}
                       >
-                        {workspace.templates.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.name} ({t.file_name})
-                          </option>
-                        ))}
-                      </select>
+                        <PenLine className="h-3.5 w-3.5" />
+                        {customHtml.trim() ? "Edit Mail Content" : "Open Composer"}
+                      </Button>
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-ink-muted mb-1">
@@ -1216,11 +1575,12 @@ export default function MarketingPage() {
                         type="text"
                         value={campaignName}
                         onChange={(e) => setCampaignName(e.target.value)}
-                        placeholder="e.g. December Export Outreach"
+                        placeholder="e.g. Quick Custom Product Announcement"
                         className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs text-ink"
                       />
                     </div>
                   </div>
+                )}
 
                   <div>
                     <label className="block text-xs font-semibold text-ink-muted mb-1">
@@ -1632,98 +1992,117 @@ export default function MarketingPage() {
                     </div>
                   )}
 
-                  {/* CRM Clients Picker */}
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <span className="text-xs font-semibold text-ink-muted">
-                        CRM Clients with Email ({selectedClientIds.length} / {workspace.clients.length} selected)
-                      </span>
-                      <div className="flex items-center gap-2 text-xs">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedClientIds(filteredClients.map((c) => c.id))}
-                          className="font-semibold text-primary-600 hover:underline cursor-pointer"
-                        >
-                          Select all
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedClientIds([])}
-                          className="font-semibold text-ink-muted hover:underline cursor-pointer"
-                        >
-                          Clear
-                        </button>
-                      </div>
-                    </div>
-                    <div className="relative mb-2">
-                      <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" />
-                      <input
-                        type="text"
-                        value={clientSearch}
-                        onChange={(e) => {
-                          setClientSearch(e.target.value);
-                          setClientPickerPage(1);
-                        }}
-                        placeholder="Search CRM clients by name, company, or email..."
-                        className="h-8 w-full rounded-lg border border-border bg-white pl-8 pr-3 text-xs text-ink"
-                      />
-                    </div>
-                    <div className="rounded-lg border border-border bg-white overflow-hidden">
-                      <div className="max-h-44 overflow-y-auto divide-y divide-border/60">
-                        {filteredClients.length === 0 ? (
-                          <p className="p-3 text-center text-xs text-ink-faint">No CRM clients with email found.</p>
+                  {/* Optional CRM Clients Picker (only rendered when CRM clients with email exist) */}
+                  {workspace.clients.length > 0 && (
+                    <div className="rounded-xl border border-border bg-surface-sunken/20 overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => setShowCrmClientsDrawer((v) => !v)}
+                        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-bold text-ink hover:bg-surface-hover/60 cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <Users className="h-3.5 w-3.5 text-primary-600" />
+                          CRM Clients with Email ({selectedClientIds.length} / {workspace.clients.length} selected)
+                        </span>
+                        {showCrmClientsDrawer ? (
+                          <ChevronDown className="h-3.5 w-3.5 text-ink-faint" />
                         ) : (
-                          filteredClients
-                            .slice((clientPickerPage - 1) * 20, clientPickerPage * 20)
-                            .map((c) => {
-                            const checked = selectedClientIds.includes(c.id);
-                            return (
-                              <label
-                                key={c.id}
-                                className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs hover:bg-surface-hover cursor-pointer"
-                              >
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    onChange={() =>
-                                      setSelectedClientIds((prev) =>
-                                        checked ? prev.filter((x) => x !== c.id) : [...prev, c.id]
-                                      )
-                                    }
-                                    className="h-3.5 w-3.5 accent-[var(--color-primary-500)]"
-                                  />
-                                  <span className="font-semibold text-ink truncate">{c.client_name}</span>
-                                  {c.company_name && (
-                                    <span className="text-ink-faint truncate">({c.company_name})</span>
-                                  )}
-                                </div>
-                                <span className="font-mono text-[11px] text-ink-muted shrink-0">
-                                  {c.email}
-                                </span>
-                              </label>
-                            );
-                          })
+                          <ChevronRight className="h-3.5 w-3.5 text-ink-faint" />
                         )}
-                      </div>
-                      {filteredClients.length > 20 && (
-                        <Pagination
-                          count={filteredClients.length}
-                          page={clientPickerPage}
-                          pageSize={20}
-                          onPageChange={setClientPickerPage}
-                          itemName="clients"
-                        />
+                      </button>
+
+                      {showCrmClientsDrawer && (
+                        <div className="border-t border-border p-3 bg-white flex flex-col gap-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="relative flex-1">
+                              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" />
+                              <input
+                                type="text"
+                                value={clientSearch}
+                                onChange={(e) => {
+                                  setClientSearch(e.target.value);
+                                  setClientPickerPage(1);
+                                }}
+                                placeholder="Search CRM clients by name, company, or email..."
+                                className="h-8 w-full rounded-lg border border-border bg-white pl-8 pr-3 text-xs text-ink"
+                              />
+                            </div>
+                            <div className="flex items-center gap-2 text-xs shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedClientIds(filteredClients.map((c) => c.id))}
+                                className="font-semibold text-primary-600 hover:underline cursor-pointer"
+                              >
+                                Select all
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedClientIds([])}
+                                className="font-semibold text-ink-muted hover:underline cursor-pointer"
+                              >
+                                Clear
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="rounded-lg border border-border bg-white overflow-hidden">
+                            <div className="max-h-44 overflow-y-auto divide-y divide-border/60">
+                              {filteredClients.length === 0 ? (
+                                <p className="p-3 text-center text-xs text-ink-faint">No matching CRM clients.</p>
+                              ) : (
+                                filteredClients
+                                  .slice((clientPickerPage - 1) * 20, clientPickerPage * 20)
+                                  .map((c) => {
+                                    const checked = selectedClientIds.includes(c.id);
+                                    return (
+                                      <label
+                                        key={c.id}
+                                        className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs hover:bg-surface-hover cursor-pointer"
+                                      >
+                                        <div className="flex items-center gap-2 min-w-0">
+                                          <input
+                                            type="checkbox"
+                                            checked={checked}
+                                            onChange={() =>
+                                              setSelectedClientIds((prev) =>
+                                                checked ? prev.filter((x) => x !== c.id) : [...prev, c.id]
+                                              )
+                                            }
+                                            className="h-3.5 w-3.5 accent-[var(--color-primary-500)]"
+                                          />
+                                          <span className="font-semibold text-ink truncate">{c.client_name}</span>
+                                          {c.company_name && (
+                                            <span className="text-ink-faint truncate">({c.company_name})</span>
+                                          )}
+                                        </div>
+                                        <span className="font-mono text-[11px] text-ink-muted shrink-0">
+                                          {c.email}
+                                        </span>
+                                      </label>
+                                    );
+                                  })
+                              )}
+                            </div>
+                            {filteredClients.length > 20 && (
+                              <Pagination
+                                count={filteredClients.length}
+                                page={clientPickerPage}
+                                pageSize={20}
+                                onPageChange={setClientPickerPage}
+                                itemName="clients"
+                              />
+                            )}
+                          </div>
+                        </div>
                       )}
                     </div>
-                  </div>
+                  )}
 
-                  {/* CSV / TXT Leads Import */}
-                  {/* Manual Recipients & Optional Schedule */}
+                  {/* Manual Email Chips & Tracked Attribution */}
                   <div>
-                    <div className="flex items-center justify-between mb-1">
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
                       <label className="block text-xs font-semibold text-ink-muted">
-                        Additional / Manual Emails (comma or line-separated)
+                        Manual / Quick-Add Emails ({manualEmailList.length})
                       </label>
                       <button
                         type="button"
@@ -1733,13 +2112,114 @@ export default function MarketingPage() {
                         Need Excel/CSV import? Use Leads Book →
                       </button>
                     </div>
-                    <textarea
-                      rows={3}
-                      value={manualEmails}
-                      onChange={(e) => setManualEmails(e.target.value)}
-                      placeholder={"buyer1@company.com\nbuyer2@company.com"}
-                      className="w-full rounded-lg border border-border bg-white p-2.5 text-xs font-mono text-ink"
-                    />
+                    <div className="rounded-xl border border-border bg-white p-2.5 flex flex-col gap-2 focus-within:border-primary-500 focus-within:ring-2 focus-within:ring-primary-500/15 transition-all">
+                      {manualEmailList.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
+                          {manualEmailList.map((email) => {
+                            const domain = email.split("@")[1] || "";
+                            const isSup = suppressedEmailSet.has(email);
+                            const isBlk = blockedDomainSet.has(domain);
+                            const flagged = isSup || isBlk;
+                            return (
+                              <span
+                                key={email}
+                                title={
+                                  isSup
+                                    ? "In Opt-Out / Suppression list — will be skipped automatically on send"
+                                    : isBlk
+                                      ? "Domain is in Restricted Domains — will be pre-skipped on send"
+                                      : email
+                                }
+                                className={clsx(
+                                  "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-mono font-semibold",
+                                  flagged
+                                    ? "bg-amber-50 border-amber-300 text-amber-800"
+                                    : "bg-primary-50 border-primary-200 text-primary-800"
+                                )}
+                              >
+                                {flagged ? (
+                                  <AlertTriangle className="h-3 w-3 text-amber-600 shrink-0" />
+                                ) : (
+                                  <Mail className="h-3 w-3 text-primary-600 shrink-0" />
+                                )}
+                                <span>{email}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => removeManualEmail(email)}
+                                  className="ml-0.5 rounded-full p-0.5 hover:bg-black/10 cursor-pointer"
+                                  title={`Remove ${email}`}
+                                >
+                                  <X className="h-2.5 w-2.5" />
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                      <input
+                        type="text"
+                        value={manualEmailInput}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (/[,;\n\r]/.test(val)) {
+                            addManualEmailsFromText(val);
+                            setManualEmailInput("");
+                          } else {
+                            setManualEmailInput(val);
+                          }
+                        }}
+                        onPaste={(e) => {
+                          const text = e.clipboardData.getData("text");
+                          if (text && (/[\r\n,;\s]/.test(text) || text.includes("@"))) {
+                            e.preventDefault();
+                            addManualEmailsFromText(text);
+                            setManualEmailInput("");
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === ",") {
+                            if (manualEmailInput.trim()) {
+                              e.preventDefault();
+                              if (addManualEmailsFromText(manualEmailInput)) {
+                                setManualEmailInput("");
+                              }
+                            }
+                          } else if (e.key === "Backspace" && !manualEmailInput && manualEmailList.length > 0) {
+                            removeManualEmail(manualEmailList[manualEmailList.length - 1]);
+                          }
+                        }}
+                        onBlur={() => {
+                          if (manualEmailInput.trim() && addManualEmailsFromText(manualEmailInput)) {
+                            setManualEmailInput("");
+                          }
+                        }}
+                        placeholder="Type email or paste comma/line-separated list, press Enter..."
+                        className="h-7 w-full bg-transparent text-xs font-mono text-ink outline-none placeholder:text-ink-faint"
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2 text-[11px]">
+                        <label className="inline-flex items-center gap-1.5 font-semibold text-ink-muted cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={saveManualToLeads}
+                            onChange={(e) => setSaveManualToLeads(e.target.checked)}
+                            className="h-3.5 w-3.5 accent-[var(--color-primary-500)]"
+                          />
+                          <span>Save &amp; track in Leads Book (&quot;Manual Quick Sends&quot;)</span>
+                        </label>
+                        {manualEmailList.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setManualEmails("");
+                              setManualEmailInput("");
+                            }}
+                            className="font-semibold text-rose-600 hover:underline cursor-pointer"
+                          >
+                            Clear all
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
 
                   {canAdd && (
@@ -1779,7 +2259,10 @@ export default function MarketingPage() {
                           type="button"
                           variant="secondary"
                           loading={launching}
-                          disabled={estimatedRecipientsCount === 0}
+                          disabled={
+                            estimatedRecipientsCount === 0 &&
+                            !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(manualEmailInput.trim())
+                          }
                           onClick={() => handleCreateCampaign(false, false)}
                         >
                           Save Draft
@@ -1790,7 +2273,11 @@ export default function MarketingPage() {
                           type="button"
                           variant="secondary"
                           loading={launching}
-                          disabled={estimatedRecipientsCount === 0 || !scheduledFor}
+                          disabled={
+                            (estimatedRecipientsCount === 0 &&
+                              !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(manualEmailInput.trim())) ||
+                            !scheduledFor
+                          }
                           onClick={() => handleCreateCampaign(false, true)}
                         >
                           <Calendar className="h-3.5 w-3.5" /> Schedule
@@ -1801,7 +2288,11 @@ export default function MarketingPage() {
                           type="button"
                           variant="primary"
                           loading={launching}
-                          disabled={estimatedRecipientsCount === 0 || !workspace.smtp.configured}
+                          disabled={
+                            (estimatedRecipientsCount === 0 &&
+                              !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(manualEmailInput.trim())) ||
+                            !workspace.smtp.configured
+                          }
                           onClick={() => handleCreateCampaign(true, false)}
                         >
                           <Send className="h-3.5 w-3.5" /> Launch Campaign
@@ -1812,50 +2303,68 @@ export default function MarketingPage() {
                 </Card>
               </div>
 
-              {/* Right Column: Live Template Preview */}
+              {/* Right Column: Live Template / Custom Email Preview */}
               <div className="lg:col-span-6">
                 <Card className="overflow-hidden border border-border flex flex-col h-full min-h-[600px]">
                   <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-sunken/30 px-4 py-2.5">
                     <div className="min-w-0">
                       <p className="text-xs font-extrabold text-ink truncate">
-                        Live Preview — {activeTemplate?.name}
+                        Live Preview — {contentMode === "custom" ? "Custom Email" : activeTemplate?.name || "No Template"}
                       </p>
                       <p className="text-[11px] text-ink-faint font-mono truncate">
-                        email_templates/{activeTemplate?.disk_relative_path || activeTemplate?.file_name}
+                        {contentMode === "custom"
+                          ? subject.trim() || "Custom HTML Compose Mode"
+                          : `email_templates/${activeTemplate?.disk_relative_path || activeTemplate?.file_name || "none"}`}
                       </p>
                     </div>
-                    <div className="flex items-center gap-1 rounded-lg border border-border bg-white p-0.5">
-                      <button
-                        type="button"
-                        onClick={() => setPreviewDevice("desktop")}
-                        className={clsx(
-                          "inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold cursor-pointer",
-                          previewDevice === "desktop"
-                            ? "bg-primary-500 text-white"
-                            : "text-ink-muted hover:text-ink"
-                        )}
-                      >
-                        <Monitor className="h-3 w-3" /> Desktop
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPreviewDevice("mobile")}
-                        className={clsx(
-                          "inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold cursor-pointer",
-                          previewDevice === "mobile"
-                            ? "bg-primary-500 text-white"
-                            : "text-ink-muted hover:text-ink"
-                        )}
-                      >
-                        <Smartphone className="h-3 w-3" /> Mobile
-                      </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {contentMode === "custom" && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => setCustomModalOpen(true)}
+                        >
+                          <PenLine className="h-3 w-3" /> Edit Mail
+                        </Button>
+                      )}
+                      <div className="flex items-center gap-1 rounded-lg border border-border bg-white p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewDevice("desktop")}
+                          className={clsx(
+                            "inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold cursor-pointer",
+                            previewDevice === "desktop"
+                              ? "bg-primary-500 text-white"
+                              : "text-ink-muted hover:text-ink"
+                          )}
+                        >
+                          <Monitor className="h-3 w-3" /> Desktop
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewDevice("mobile")}
+                          className={clsx(
+                            "inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold cursor-pointer",
+                            previewDevice === "mobile"
+                              ? "bg-primary-500 text-white"
+                              : "text-ink-muted hover:text-ink"
+                          )}
+                        >
+                          <Smartphone className="h-3 w-3" /> Mobile
+                        </button>
+                      </div>
                     </div>
                   </div>
                   <div className="flex-1 bg-slate-100 p-4 flex justify-center overflow-auto">
                     <iframe
                       title="Email Template Preview"
                       sandbox=""
-                      srcDoc={activeTemplate?.html_content || "<p>No template HTML</p>"}
+                      srcDoc={
+                        contentMode === "custom"
+                          ? wrapCustomHtmlForPreview(customHtml, orgName)
+                          : activeTemplate?.html_content || "<p>No template HTML</p>"
+                      }
                       className={clsx(
                         "bg-white rounded-lg shadow-sm border border-border transition-all h-[640px]",
                         previewDevice === "mobile" ? "w-[375px]" : "w-full"
@@ -1865,7 +2374,6 @@ export default function MarketingPage() {
                 </Card>
               </div>
             </div>
-          )}
         </>
       )}
 
@@ -1881,7 +2389,7 @@ export default function MarketingPage() {
           canEdit={canEdit}
           canDelete={canDelete}
           canSubmit={canSubmit}
-          onRefreshWorkspace={loadWorkspace}
+          onRefreshWorkspace={() => loadWorkspace({ silent: true })}
           onRequestUploadTemplate={() => openUploadModal()}
           onSendSelectedLeads={(picked) => {
             setSelectedBookLeads(picked);
@@ -2508,27 +3016,39 @@ export default function MarketingPage() {
               </button>
             </div>
             <form onSubmit={handleSendTestEmail} className="flex flex-col gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-ink-muted mb-1">
-                  Select Template *
-                </label>
-                <select
-                  value={activeTemplate?.id || ""}
-                  onChange={(e) => {
-                    const id = Number(e.target.value);
-                    setSelectedTemplateId(id);
-                    const chosen = workspace.templates.find((t) => t.id === id);
-                    if (chosen?.default_subject) setSubject(chosen.default_subject);
-                  }}
-                  className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs font-semibold text-ink"
-                >
-                  {workspace.templates.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name} ({t.file_name}){t.is_default ? " — Default" : ""}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {contentMode === "custom" ? (
+                <div className="rounded-lg border border-primary-200 bg-primary-50/40 px-3 py-2 text-xs">
+                  <p className="font-bold text-ink flex items-center gap-1.5">
+                    <PenLine className="h-3.5 w-3.5 text-primary-600" />
+                    Sending current Custom Email content
+                  </p>
+                  <p className="text-[11px] text-ink-muted truncate mt-0.5">
+                    Subject: {subject.trim() || "Test Custom Email"}
+                  </p>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-semibold text-ink-muted mb-1">
+                    Select Template *
+                  </label>
+                  <select
+                    value={activeTemplate?.id || ""}
+                    onChange={(e) => {
+                      const id = Number(e.target.value);
+                      setSelectedTemplateId(id);
+                      const chosen = workspace.templates.find((t) => t.id === id);
+                      if (chosen?.default_subject) setSubject(chosen.default_subject);
+                    }}
+                    className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs font-semibold text-ink"
+                  >
+                    {workspace.templates.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.file_name}){t.is_default ? " — Default" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-semibold text-ink-muted mb-1">Test Recipient Email *</label>
                 <input
@@ -2614,6 +3134,22 @@ export default function MarketingPage() {
                 />
               </div>
               <div className="flex items-center gap-2 shrink-0">
+                {(canAdd || canEdit) &&
+                  !showExcludedInModal &&
+                  resolvedPreviewContacts.filter((x) => !excludedEmails.includes(x.email.toLowerCase())).length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowPreviewGroupBox((v) => !v)}
+                      className={clsx(
+                        "inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition-colors",
+                        showPreviewGroupBox
+                          ? "bg-primary-500 border-primary-500 text-white"
+                          : "bg-white border-border text-ink hover:bg-surface-hover"
+                      )}
+                    >
+                      <FolderPlus className="h-3.5 w-3.5" /> Add to Group
+                    </button>
+                  )}
                 {excludedEmails.length > 0 && (
                   <>
                     <button
@@ -2647,6 +3183,121 @@ export default function MarketingPage() {
                 </span>
               </div>
             </div>
+
+            {showPreviewGroupBox && !showExcludedInModal && (
+              <div className="border-b border-border bg-primary-50/35 px-4 py-3 flex flex-col gap-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-extrabold text-ink flex items-center gap-1.5">
+                      <Layers className="h-3.5 w-3.5 text-primary-600" />
+                      Add Contacts to Saved Group(s) (Optional)
+                    </p>
+                    <p className="text-[11px] text-ink-muted">
+                      Select one or more groups from the list below to save these{" "}
+                      <strong>
+                        {resolvedPreviewContacts.filter((x) => !excludedEmails.includes(x.email.toLowerCase())).length}
+                      </strong>{" "}
+                      contact(s) for future campaigns.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowPreviewGroupBox(false)}
+                    className="text-[11px] font-semibold text-ink-muted hover:text-ink cursor-pointer"
+                  >
+                    Close
+                  </button>
+                </div>
+
+                <div className="rounded-lg border border-border bg-white max-h-36 overflow-y-auto divide-y divide-border/60">
+                  {(workspace.lead_groups || []).length === 0 ? (
+                    <p className="px-3 py-2.5 text-xs text-ink-faint">
+                      No saved groups yet. Create one below.
+                    </p>
+                  ) : (
+                    (workspace.lead_groups || []).map((lg) => {
+                      const checked = previewTargetGroupIds.includes(lg.id);
+                      return (
+                        <label
+                          key={lg.id}
+                          className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs hover:bg-surface-hover cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setPreviewTargetGroupIds((prev) =>
+                                  checked ? prev.filter((id) => id !== lg.id) : [...prev, lg.id]
+                                )
+                              }
+                              className="h-3.5 w-3.5 accent-[var(--color-primary-500)]"
+                            />
+                            <span
+                              className="h-2.5 w-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: lg.color || "#881337" }}
+                            />
+                            <span className="font-semibold text-ink truncate">{lg.name}</span>
+                          </div>
+                          <span className="text-[11px] text-ink-faint shrink-0">
+                            {lg.leads_count} lead{lg.leads_count === 1 ? "" : "s"}
+                          </span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 flex-1 min-w-[200px]">
+                    <input
+                      type="text"
+                      value={quickGroupName}
+                      onChange={(e) => setQuickGroupName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleQuickCreatePreviewGroup();
+                        }
+                      }}
+                      placeholder="Optional: type new group name..."
+                      className="h-8 flex-1 rounded-lg border border-border bg-white px-2.5 text-xs text-ink"
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      loading={creatingQuickGroup}
+                      disabled={!quickGroupName.trim()}
+                      onClick={handleQuickCreatePreviewGroup}
+                    >
+                      <Plus className="h-3 w-3" /> New Group
+                    </Button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setPreviewTargetGroupIds([])}
+                      disabled={previewTargetGroupIds.length === 0}
+                    >
+                      Clear
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      loading={assigningPreviewGroups}
+                      disabled={previewTargetGroupIds.length === 0}
+                      onClick={handleAssignPreviewContactsToGroups}
+                    >
+                      <Check className="h-3.5 w-3.5" /> Add to Selected ({previewTargetGroupIds.length})
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="flex-1 overflow-y-auto">
               {scopeLeadsLoading ? (
@@ -2771,6 +3422,29 @@ export default function MarketingPage() {
       )}
         </>
       )}
+
+      <CustomMailComposerModal
+        open={customModalOpen}
+        orgName={orgName}
+        primaryColor={activeOrganization?.primary_color || "#881337"}
+        initialSubject={subject}
+        initialHtml={customHtml}
+        canSaveTemplate={canAdd}
+        onClose={() => setCustomModalOpen(false)}
+        onApply={({ subject: nextSub, html: nextHtml }) => {
+          setCustomHtml(nextHtml);
+          if (nextSub.trim()) setSubject(nextSub.trim());
+          setContentMode("custom");
+          setCustomModalOpen(false);
+        }}
+        onSavedAsTemplate={async (savedTpl, nextSub) => {
+          await Promise.all([loadWorkspace(), loadTemplatesPage()]);
+          setSelectedTemplateId(savedTpl.id);
+          setContentMode("template");
+          if (nextSub.trim()) setSubject(nextSub.trim());
+          setCustomModalOpen(false);
+        }}
+      />
 
       <CampaignRerunModal
         campaign={rerunCampaign}

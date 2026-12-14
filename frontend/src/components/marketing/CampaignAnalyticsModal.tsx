@@ -71,6 +71,7 @@ export function CampaignAnalyticsModal({
 
   // Recipients & link drilldown state + pagination
   const [segment, setSegment] = useState("all");
+  const [sourceFilter, setSourceFilter] = useState("");
   const [selectedLinkId, setSelectedLinkId] = useState<number | null>(null);
   const [recSearch, setRecSearch] = useState("");
   const [recRows, setRecRows] = useState<CampaignRecipientItem[]>([]);
@@ -108,6 +109,7 @@ export function CampaignAnalyticsModal({
         page: String(recPage),
         page_size: "20",
       });
+      if (sourceFilter) qs.set("source", sourceFilter);
       if (recSearch.trim()) qs.set("search", recSearch.trim());
       if (selectedLinkId) qs.set("link_id", String(selectedLinkId));
       const res = await apiFetch<Paginated<CampaignRecipientItem> | CampaignRecipientItem[]>(
@@ -126,13 +128,14 @@ export function CampaignAnalyticsModal({
     } finally {
       setRecLoading(false);
     }
-  }, [campaign, segment, recPage, recSearch, selectedLinkId]);
+  }, [campaign, segment, sourceFilter, recPage, recSearch, selectedLinkId]);
 
   useEffect(() => {
     if (!campaign) {
       setData(null);
       setActiveTab("overview");
       setSegment("all");
+      setSourceFilter("");
       setSelectedLinkId(null);
       setRecSearch("");
       setRecPage(1);
@@ -492,6 +495,50 @@ export function CampaignAnalyticsModal({
                     )}
                   </div>
 
+                  {/* Audience Source Attribution Breakdown */}
+                  {(data.source_breakdown || []).length > 0 && (
+                    <div className="rounded-xl border border-border bg-white p-4 min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                        <div>
+                          <h4 className="text-xs font-bold text-ink">Engagement by Recipient Source</h4>
+                          <p className="text-[10.5px] text-ink-muted">
+                            Track delivery, opens &amp; clicks across Lead Groups, Leads Book &amp; Manual Emails
+                          </p>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                        {(data.source_breakdown || []).map((sb) => {
+                          const opPct = sb.accepted > 0 ? Math.round((sb.opened / sb.accepted) * 100) : 0;
+                          const clPct = sb.accepted > 0 ? Math.round((sb.clicked / sb.accepted) * 100) : 0;
+                          return (
+                            <button
+                              key={sb.source}
+                              type="button"
+                              onClick={() => {
+                                setSourceFilter(sb.source);
+                                setSegment("all");
+                                setRecPage(1);
+                                setActiveTab("recipients");
+                              }}
+                              className="text-left rounded-lg border border-border bg-surface-sunken/30 hover:border-primary-300 hover:bg-primary-50/30 p-3 transition-colors cursor-pointer"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-ink">{sb.label}</span>
+                                <span className="rounded-full bg-white border border-border px-2 py-0.5 text-[10px] font-bold text-ink">
+                                  {sb.targeted}
+                                </span>
+                              </div>
+                              <p className="mt-1.5 text-[11px] text-ink-muted">
+                                <strong className="text-emerald-700">{opPct}%</strong> opens ({sb.opened}) ·{" "}
+                                <strong className="text-primary-600">{clPct}%</strong> clicks ({sb.clicked})
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Most Engaged & Recent Events */}
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 min-w-0">
                     <div className="rounded-xl border border-border bg-white overflow-hidden min-w-0">
@@ -708,18 +755,34 @@ export function CampaignAnalyticsModal({
                     </div>
                   </div>
 
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" />
-                    <input
-                      type="text"
-                      value={recSearch}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative flex-1 min-w-[200px]">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" />
+                      <input
+                        type="text"
+                        value={recSearch}
+                        onChange={(e) => {
+                          setRecSearch(e.target.value);
+                          setRecPage(1);
+                        }}
+                        placeholder="Search recipients by name, company, or email..."
+                        className="h-9 w-full rounded-lg border border-border bg-white pl-9 pr-3 text-xs"
+                      />
+                    </div>
+                    <select
+                      value={sourceFilter}
                       onChange={(e) => {
-                        setRecSearch(e.target.value);
+                        setSourceFilter(e.target.value);
                         setRecPage(1);
                       }}
-                      placeholder="Search recipients by name, company, or email..."
-                      className="h-9 w-full rounded-lg border border-border bg-white pl-9 pr-3 text-xs"
-                    />
+                      className="h-9 rounded-lg border border-border bg-white px-2.5 text-xs font-semibold text-ink"
+                    >
+                      <option value="">All Sources</option>
+                      <option value="lead_group">Lead Group</option>
+                      <option value="lead_book">Leads Book</option>
+                      <option value="manual">Manual Entry</option>
+                      <option value="crm_client">CRM Client</option>
+                    </select>
                   </div>
 
                   <div className="rounded-xl border border-border bg-white overflow-hidden">
@@ -736,6 +799,7 @@ export function CampaignAnalyticsModal({
                             <thead className="bg-surface-sunken border-b border-border text-[10.5px] font-bold uppercase text-ink-faint">
                               <tr>
                                 <th className="px-4 py-2">Contact &amp; Email</th>
+                                <th className="px-3 py-2">Source</th>
                                 <th className="px-3 py-2">Delivery Outcome</th>
                                 <th className="px-3 py-2">Engagement</th>
                                 <th className="px-4 py-2">Detail / Auto-Reply</th>
@@ -747,6 +811,11 @@ export function CampaignAnalyticsModal({
                                   <td className="px-4 py-2">
                                     <p className="font-bold text-ink">{r.name || "—"}</p>
                                     <p className="font-mono text-[11px] text-primary-600">{r.email}</p>
+                                  </td>
+                                  <td className="px-3 py-2">
+                                    <span className="inline-block rounded-md border border-border bg-surface-sunken/50 px-2 py-0.5 text-[10.5px] font-semibold text-ink-muted capitalize">
+                                      {(r.source || "lead_book").replaceAll("_", " ")}
+                                    </span>
                                   </td>
                                   <td className="px-3 py-2">
                                     <span

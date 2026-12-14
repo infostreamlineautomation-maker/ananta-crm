@@ -52,6 +52,7 @@ from .models import (
     MarketingDomainBlock,
     MarketingLead,
     MarketingLeadGroup,
+    MarketingLeadImportBatch,
     MarketingSuppression,
     remove_template_from_disk,
 )
@@ -145,6 +146,26 @@ def _parse_email_list(data, key: str) -> set[str]:
         if em:
             out.add(em)
     return out
+
+
+def _wrap_custom_email_html(raw_html: str, org_name: str = "") -> str:
+    """Wrap fragment HTML from the visual custom email editor in a clean responsive shell."""
+    txt = (raw_html or "").strip()
+    if not txt:
+        return ""
+    lower = txt.lower()
+    if "<html" in lower or "<body" in lower:
+        return txt
+    footer_note = f"<p style=\"margin:24px 0 0;font-size:12px;color:#64748b;\">{org_name}</p>" if org_name else ""
+    return (
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head>"
+        "<body style=\"margin:0;padding:24px;background:#f8fafc;font-family:Arial,Helvetica,sans-serif;color:#0f172a;\">"
+        "<div style=\"max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;"
+        "padding:28px 28px;font-size:14px;line-height:1.65;color:#1e293b;\">"
+        f"{txt}{footer_note}"
+        "</div></body></html>"
+    )
 
 
 class MarketingWorkspaceView(APIView):
@@ -330,21 +351,24 @@ class MarketingCampaignViewSet(ModuleViewSet):
         self._require_submit(request.user)
         org = request.organization
         template_id = request.data.get("template")
-        if template_id:
-            tpl = EmailTemplate.objects.filter(id=template_id, organization=org).first()
-        else:
-            tpl = EmailTemplate.objects.filter(organization=org, is_active=True).order_by("-is_default", "-id").first()
-        if not tpl:
-            return Response(
-                {"detail": f"No email template found for {org.name}. Please upload an HTML template first."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        custom_html = _wrap_custom_email_html(request.data.get("custom_html") or "", org.name)
+        tpl = None
+        if not custom_html:
+            if template_id:
+                tpl = EmailTemplate.objects.filter(id=template_id, organization=org).first()
+            else:
+                tpl = EmailTemplate.objects.filter(organization=org, is_active=True).order_by("-is_default", "-id").first()
+            if not tpl:
+                return Response(
+                    {"detail": f"No email template found for {org.name}. Upload an HTML template or write a custom email."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         to_email = normalize_valid_email(request.data.get("recipient_email") or org.smtp_user or request.user.email)
         if not to_email:
             return Response({"detail": "Please provide a valid recipient email address for the test."}, status=400)
 
-        subject = (request.data.get("subject") or tpl.default_subject or f"{org.name} Preview").strip()
+        subject = (request.data.get("subject") or (tpl.default_subject if tpl else "") or f"{org.name} Preview").strip()
         attach_file = request.FILES.get("attachment")
         attach_bytes = attach_file.read() if attach_file else None
         attach_name = attach_file.name if attach_file else ""
@@ -353,6 +377,7 @@ class MarketingCampaignViewSet(ModuleViewSet):
             res = send_single_test_email(
                 org=org,
                 template=tpl,
+                html_content=custom_html,
                 recipient_email=to_email,
                 subject=subject,
                 user=request.user,
@@ -396,15 +421,24 @@ class MarketingCampaignViewSet(ModuleViewSet):
             self._require_submit(request.user)
 
         template_id = request.data.get("template")
-        if template_id:
-            tpl = EmailTemplate.objects.filter(id=template_id, organization=org).first()
+        custom_html = _wrap_custom_email_html(request.data.get("custom_html") or "", org.name)
+        custom_template_name = (request.data.get("custom_template_name") or "").strip()[:200]
+        tpl = None
+        if custom_html:
+            final_html_snapshot = custom_html
+            tpl_name_snapshot = custom_template_name or "Custom Email"
         else:
-            tpl = EmailTemplate.objects.filter(organization=org, is_active=True).order_by("-is_default", "-id").first()
-        if not tpl:
-            return Response(
-                {"detail": f"No email template found for {org.name}. Please add a template first."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+            if template_id:
+                tpl = EmailTemplate.objects.filter(id=template_id, organization=org).first()
+            else:
+                tpl = EmailTemplate.objects.filter(organization=org, is_active=True).order_by("-is_default", "-id").first()
+            if not tpl:
+                return Response(
+                    {"detail": f"No email template found for {org.name}. Select a template or write a custom email."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            final_html_snapshot = tpl.html_content
+            tpl_name_snapshot = tpl.name
 
         if launch_now and not (org.smtp_host or "").strip():
             return Response(
@@ -413,7 +447,7 @@ class MarketingCampaignViewSet(ModuleViewSet):
             )
 
         name = (request.data.get("name") or f"Campaign {timezone.now().strftime('%d %b %Y %H:%M')}").strip()
-        subject = (request.data.get("subject") or tpl.default_subject or f"{org.name} Update").strip()
+        subject = (request.data.get("subject") or (tpl.default_subject if tpl else "") or f"{org.name} Update").strip()
         reply_to = (request.data.get("reply_to") or "").strip()
         cc_emails = (request.data.get("cc_emails") or "").strip()
         bcc_emails = (request.data.get("bcc_emails") or "").strip()
@@ -460,6 +494,7 @@ class MarketingCampaignViewSet(ModuleViewSet):
                         "company_name": l_obj.company_name,
                         "client_id": None,
                         "lead_id": l_obj.id,
+                        "source": CampaignRecipient.SOURCE_LEAD_BOOK,
                     }
 
         if lead_group_ids:
@@ -473,6 +508,7 @@ class MarketingCampaignViewSet(ModuleViewSet):
                             "company_name": l_obj.company_name,
                             "client_id": None,
                             "lead_id": l_obj.id,
+                            "source": CampaignRecipient.SOURCE_LEAD_GROUP,
                         }
 
         if lead_ids:
@@ -485,6 +521,7 @@ class MarketingCampaignViewSet(ModuleViewSet):
                         "company_name": l_obj.company_name,
                         "client_id": None,
                         "lead_id": l_obj.id,
+                        "source": CampaignRecipient.SOURCE_LEAD_BOOK,
                     }
 
         if group_ids:
@@ -499,6 +536,7 @@ class MarketingCampaignViewSet(ModuleViewSet):
                             "name": c.client_name,
                             "company_name": c.company.company_name if c.company_id else "",
                             "client_id": c.id,
+                            "source": CampaignRecipient.SOURCE_CRM_CLIENT,
                         }
 
         if client_ids:
@@ -510,6 +548,7 @@ class MarketingCampaignViewSet(ModuleViewSet):
                         "name": c.client_name,
                         "company_name": c.company.company_name if c.company_id else "",
                         "client_id": c.id,
+                        "source": CampaignRecipient.SOURCE_CRM_CLIENT,
                     }
 
         manual_raw = request.data.get("manual_emails") or ""
@@ -517,14 +556,22 @@ class MarketingCampaignViewSet(ModuleViewSet):
             manual_valid, _ = parse_recipients_from_text(str(manual_raw))
             for item in manual_valid:
                 if item["email"] not in recipient_map:
-                    recipient_map[item["email"]] = {**item, "client_id": None}
+                    recipient_map[item["email"]] = {
+                        **item,
+                        "client_id": None,
+                        "source": CampaignRecipient.SOURCE_MANUAL,
+                    }
 
         csv_upload = request.FILES.get("leads_file")
         if csv_upload:
             csv_valid, _ = parse_recipients_from_upload(csv_upload.read(), csv_upload.name)
             for item in csv_valid:
                 if item["email"] not in recipient_map:
-                    recipient_map[item["email"]] = {**item, "client_id": None}
+                    recipient_map[item["email"]] = {
+                        **item,
+                        "client_id": None,
+                        "source": CampaignRecipient.SOURCE_CSV,
+                    }
 
         if not recipient_map:
             return Response({"detail": "Please add at least one valid recipient email."}, status=400)
@@ -578,13 +625,40 @@ class MarketingCampaignViewSet(ModuleViewSet):
         if req_type not in dict(MarketingCampaign.TYPE_CHOICES):
             req_type = MarketingCampaign.TYPE_BULK
 
+        save_manual_to_leads = str(request.data.get("save_manual_to_leads", "true")).lower() in ("true", "1", "yes")
+        manual_candidates = [r for r in final_recipients if not r.get("lead_id") and not r.get("client_id")]
+        if manual_candidates:
+            existing_leads = {
+                em: lid
+                for em, lid in MarketingLead.objects.filter(
+                    organization=org, email__in=[r["email"] for r in manual_candidates]
+                ).values_list("email", "id")
+            }
+            for r in manual_candidates:
+                em_clean = r["email"].strip().lower()
+                if em_clean in existing_leads:
+                    r["lead_id"] = existing_leads[em_clean]
+                elif save_manual_to_leads and r.get("source") == CampaignRecipient.SOURCE_MANUAL:
+                    lead_obj, _ = MarketingLead.objects.get_or_create(
+                        organization=org,
+                        email=em_clean,
+                        defaults={
+                            "name": (r.get("name") or "")[:160],
+                            "company_name": (r.get("company_name") or "")[:200],
+                            "list_name": "Manual Quick Sends",
+                            "created_by": request.user,
+                            "updated_by": request.user,
+                        },
+                    )
+                    r["lead_id"] = lead_obj.id
+
         with transaction.atomic():
             campaign = MarketingCampaign.objects.create(
                 organization=org,
                 campaign_type=req_type,
                 template=tpl,
-                template_name_snapshot=tpl.name,
-                html_snapshot=tpl.html_content,
+                template_name_snapshot=tpl_name_snapshot,
+                html_snapshot=final_html_snapshot,
                 name=name,
                 subject=subject,
                 reply_to=reply_to,
@@ -612,6 +686,7 @@ class MarketingCampaignViewSet(ModuleViewSet):
                         email=r["email"].strip().lower(),
                         name=r.get("name", ""),
                         company_name=r.get("company_name", ""),
+                        source=r.get("source", CampaignRecipient.SOURCE_LEAD_BOOK),
                         client_id=r.get("client_id"),
                         lead_id=r.get("lead_id"),
                     )
@@ -732,6 +807,9 @@ class MarketingCampaignViewSet(ModuleViewSet):
         link_id = request.query_params.get("link_id")
         if seg or link_id:
             qs = self._filter_recipients_by_segment(qs, seg or "all", link_id=link_id)
+        src = (request.query_params.get("source") or "").strip().lower()
+        if src:
+            qs = qs.filter(source=src)
         q = (request.query_params.get("search") or "").strip()
         if q:
             qs = qs.filter(Q(email__icontains=q) | Q(name__icontains=q) | Q(company_name__icontains=q))
@@ -747,14 +825,18 @@ class MarketingCampaignViewSet(ModuleViewSet):
         camp = self.get_object()
         seg = (request.query_params.get("segment") or "all").strip().lower()
         qs = self._filter_recipients_by_segment(camp.recipients.all(), seg)
+        src = (request.query_params.get("source") or "").strip().lower()
+        if src:
+            qs = qs.filter(source=src)
         buf = io.StringIO()
         writer = csv.writer(buf)
-        writer.writerow(["Email", "Name", "Company", "Status", "Delivery Outcome", "SMTP Code", "Opens", "Clicks", "Error", "Sent At"])
+        writer.writerow(["Email", "Name", "Company", "Source", "Status", "Delivery Outcome", "SMTP Code", "Opens", "Clicks", "Error", "Sent At"])
         for r in qs.iterator():
             writer.writerow([
                 r.email,
                 r.name,
                 r.company_name,
+                r.source,
                 r.status,
                 r.delivery_outcome,
                 r.smtp_code,
@@ -874,6 +956,7 @@ class MarketingCampaignViewSet(ModuleViewSet):
                         email=r.email.strip().lower(),
                         name=r.name,
                         company_name=r.company_name,
+                        source=r.source,
                         client_id=r.client_id,
                         lead_id=r.lead_id,
                     )
@@ -899,11 +982,16 @@ class MarketingCampaignViewSet(ModuleViewSet):
             for r in camp.recipients.all()[:500]
             if r.email.lower() not in suppressed
         ]
-        manual_emails = ", ".join(r.email for r in recs if not r.client_id and not r.lead_id)
+        manual_emails = ", ".join(
+            r.email
+            for r in recs
+            if r.source == CampaignRecipient.SOURCE_MANUAL or (not r.client_id and not r.lead_id)
+        )
         return Response({
             "campaign_id": camp.id,
             "name": f"{camp.name} (Copy)",
             "template": camp.template_id,
+            "custom_html": camp.html_snapshot if not camp.template_id else "",
             "subject": camp.subject,
             "reply_to": camp.reply_to,
             "cc_emails": camp.cc_emails,
@@ -914,7 +1002,7 @@ class MarketingCampaignViewSet(ModuleViewSet):
             "track_clicks": camp.track_clicks,
             "include_unsubscribe": camp.include_unsubscribe,
             "client_ids": [r.client_id for r in recs if r.client_id],
-            "lead_ids": [r.lead_id for r in recs if r.lead_id],
+            "lead_ids": [r.lead_id for r in recs if r.lead_id and r.source != CampaignRecipient.SOURCE_MANUAL],
             "manual_emails": manual_emails,
             "total_eligible": len(recs),
         })
@@ -1108,11 +1196,11 @@ class MarketingLeadViewSet(ModuleViewSet):
             return Response({"email": ["Enter a valid email address."]}, status=400)
         if MarketingLead.objects.filter(organization=request.organization, email=email).exists():
             return Response({"detail": f"{email} already exists in your Leads Book."}, status=400)
-        obj = MarketingLead.objects.create(
+        obj = serializer.save(
             organization=request.organization,
             created_by=request.user,
             updated_by=request.user,
-            **{**serializer.validated_data, "email": email},
+            email=email,
         )
         self._log("create", obj)
         return Response(MarketingLeadSerializer(obj).data, status=status.HTTP_201_CREATED)
@@ -1229,6 +1317,13 @@ class MarketingLeadViewSet(ModuleViewSet):
             except Exception:
                 pass
 
+        group_ids = _parse_id_list(request.data, "group_ids")
+        target_groups = (
+            list(MarketingLeadGroup.objects.filter(organization=org, id__in=group_ids))
+            if group_ids
+            else []
+        )
+
         valid, invalid, dup_in_file = parse_leads_with_mapping(rows, has_header, mapping)
         if not valid:
             return Response(
@@ -1259,6 +1354,8 @@ class MarketingLeadViewSet(ModuleViewSet):
 
         to_create = []
         to_update = []
+        updated_snapshots = []
+        existing_matched_ids = []
         skipped_existing = 0
 
         for item in usable:
@@ -1280,27 +1377,48 @@ class MarketingLeadViewSet(ModuleViewSet):
                         updated_by=request.user,
                     )
                 )
-            elif update_existing:
-                changed = False
-                for field in ("name", "company_name", "phone", "city", "country", "tags", "notes"):
-                    val = item.get(field) or ""
-                    if val and getattr(ex, field) != val:
-                        setattr(ex, field, val)
+            else:
+                existing_matched_ids.append(ex.id)
+                if update_existing:
+                    pre_snapshot = {
+                        "id": ex.id,
+                        "name": ex.name,
+                        "company_name": ex.company_name,
+                        "phone": ex.phone,
+                        "city": ex.city,
+                        "country": ex.country,
+                        "list_name": ex.list_name,
+                        "tags": ex.tags,
+                        "notes": ex.notes,
+                    }
+                    changed = False
+                    for field in ("name", "company_name", "phone", "city", "country", "tags", "notes"):
+                        val = item.get(field) or ""
+                        if val and getattr(ex, field) != val:
+                            setattr(ex, field, val)
+                            changed = True
+                    if list_name and ex.list_name != list_name:
+                        ex.list_name = list_name
                         changed = True
-                if list_name and ex.list_name != list_name:
-                    ex.list_name = list_name
-                    changed = True
-                if changed:
-                    ex.updated_by = request.user
-                    to_update.append(ex)
+                    if changed:
+                        updated_snapshots.append(pre_snapshot)
+                        ex.updated_by = request.user
+                        to_update.append(ex)
+                    else:
+                        skipped_existing += 1
                 else:
                     skipped_existing += 1
-            else:
-                skipped_existing += 1
 
         with transaction.atomic():
+            created_lead_ids: list[int] = []
             if to_create:
+                created_emails = [obj.email for obj in to_create]
                 MarketingLead.objects.bulk_create(to_create, batch_size=500)
+                created_lead_ids = list(
+                    MarketingLead.objects.filter(organization=org, email__in=created_emails).values_list(
+                        "id", flat=True
+                    )
+                )
             if to_update:
                 MarketingLead.objects.bulk_update(
                     to_update,
@@ -1308,18 +1426,145 @@ class MarketingLeadViewSet(ModuleViewSet):
                     batch_size=500,
                 )
 
+            added_group_links: list[dict] = []
+            all_import_lead_ids = created_lead_ids + existing_matched_ids
+            if target_groups and all_import_lead_ids:
+                for grp in target_groups:
+                    existing_member_ids = set(
+                        grp.leads.filter(id__in=all_import_lead_ids).values_list("id", flat=True)
+                    )
+                    newly_linked = [lid for lid in all_import_lead_ids if lid not in existing_member_ids]
+                    if newly_linked:
+                        grp.leads.add(*newly_linked)
+                        added_group_links.append({"group_id": grp.id, "lead_ids": newly_linked})
+
+            import_batch = MarketingLeadImportBatch.objects.create(
+                organization=org,
+                file_name=(upload.name or "import.xlsx")[:255],
+                list_name=list_name[:120],
+                created_count=len(created_lead_ids),
+                updated_count=len(to_update),
+                created_lead_ids=created_lead_ids,
+                updated_snapshots=updated_snapshots,
+                added_group_links=added_group_links,
+                created_by=request.user,
+                updated_by=request.user,
+            )
+
         return Response(
             {
+                "import_batch_id": import_batch.id,
                 "list_name": list_name,
-                "created_count": len(to_create),
+                "created_count": len(created_lead_ids),
                 "updated_count": len(to_update),
                 "skipped_existing_count": skipped_existing,
                 "suppressed_count": suppressed_skipped,
                 "duplicate_in_file_count": dup_in_file,
                 "invalid_count": len(invalid),
                 "invalid_samples": invalid[:10],
+                "groups_added_count": len(target_groups),
             },
             status=status.HTTP_201_CREATED,
+        )
+
+    @action(detail=False, methods=["get"], url_path="recent-imports")
+    def recent_imports(self, request):
+        org = request.organization
+        batches = MarketingLeadImportBatch.objects.filter(
+            organization=org, reverted_at__isnull=True
+        ).order_by("-created_at")[:8]
+        return Response(
+            [
+                {
+                    "id": b.id,
+                    "file_name": b.file_name,
+                    "list_name": b.list_name,
+                    "created_count": b.created_count,
+                    "updated_count": b.updated_count,
+                    "created_at": b.created_at.isoformat() if b.created_at else None,
+                    "groups_linked_count": len(b.added_group_links or []),
+                }
+                for b in batches
+            ]
+        )
+
+    @action(detail=False, methods=["post"], url_path="revert-import")
+    def revert_import(self, request):
+        if not (
+            request.user.is_superuser
+            or has_permission(request.user, MARKETING, ADD)
+            or has_permission(request.user, MARKETING, DELETE)
+        ):
+            raise PermissionDenied("Add or Delete permission on Marketing is required to revert an import.")
+
+        org = request.organization
+        batch_id = request.data.get("batch_id")
+        if not batch_id:
+            return Response({"detail": "batch_id is required."}, status=400)
+
+        with transaction.atomic():
+            batch = (
+                MarketingLeadImportBatch.objects.select_for_update()
+                .filter(id=batch_id, organization=org)
+                .first()
+            )
+            if not batch:
+                return Response({"detail": "Import batch not found for this organization."}, status=404)
+            if batch.reverted_at is not None:
+                return Response({"detail": "This Excel upload has already been reverted."}, status=400)
+
+            unlinked_groups = 0
+            for link_entry in batch.added_group_links or []:
+                gid = link_entry.get("group_id")
+                lids = link_entry.get("lead_ids") or []
+                if gid and lids:
+                    grp = MarketingLeadGroup.objects.filter(organization=org, id=gid).first()
+                    if grp:
+                        grp.leads.remove(*lids)
+                        unlinked_groups += 1
+
+            snapshots = batch.updated_snapshots or []
+            restored_count = 0
+            if snapshots:
+                snap_map = {s["id"]: s for s in snapshots if s.get("id")}
+                existing_to_restore = list(
+                    MarketingLead.objects.filter(organization=org, id__in=list(snap_map.keys()))
+                )
+                for obj in existing_to_restore:
+                    snap = snap_map.get(obj.id)
+                    if not snap:
+                        continue
+                    for field in ("name", "company_name", "phone", "city", "country", "list_name", "tags", "notes"):
+                        setattr(obj, field, snap.get(field, ""))
+                    obj.updated_by = request.user
+                if existing_to_restore:
+                    MarketingLead.objects.bulk_update(
+                        existing_to_restore,
+                        ["name", "company_name", "phone", "city", "country", "list_name", "tags", "notes", "updated_by"],
+                        batch_size=500,
+                    )
+                    restored_count = len(existing_to_restore)
+
+            created_ids = batch.created_lead_ids or []
+            deleted_count = 0
+            if created_ids:
+                _, del_breakdown = MarketingLead.objects.filter(organization=org, id__in=created_ids).delete()
+                deleted_count = del_breakdown.get("marketing.MarketingLead", 0)
+
+            batch.reverted_at = timezone.now()
+            batch.reverted_by = request.user
+            batch.save(update_fields=["reverted_at", "reverted_by"])
+
+        return Response(
+            {
+                "ok": True,
+                "batch_id": batch.id,
+                "file_name": batch.file_name,
+                "list_name": batch.list_name,
+                "deleted_count": deleted_count,
+                "restored_count": restored_count,
+                "unlinked_groups_count": unlinked_groups,
+            }
         )
 
     @action(detail=False, methods=["post"], url_path="bulk-delete")
@@ -1426,7 +1671,7 @@ class MarketingLeadGroupViewSet(ModuleViewSet):
 
     def check_permissions(self, request):
         # Allow users with MARKETING EDIT (or ADD) to add/remove/sync members on groups
-        if getattr(self, "action", None) in ("add_leads", "remove_leads", "set_leads", "member_ids"):
+        if getattr(self, "action", None) in ("add_leads", "remove_leads", "set_leads", "member_ids", "assign_contacts"):
             if not request.user or not request.user.is_authenticated:
                 self.permission_denied(request)
             if not (request.user.is_superuser or has_permission(request.user, MARKETING, VIEW)):
@@ -1503,6 +1748,80 @@ class MarketingLeadGroupViewSet(ModuleViewSet):
             group.leads.remove(*lead_ids)
         refetched = self.get_queryset().filter(id=group.id).first() or group
         return Response({"removed": len(lead_ids), "group": MarketingLeadGroupSerializer(refetched).data})
+
+    @action(detail=False, methods=["post"], url_path="assign-contacts")
+    def assign_contacts(self, request):
+        if not (
+            request.user.is_superuser
+            or has_permission(request.user, MARKETING, EDIT)
+            or has_permission(request.user, MARKETING, ADD)
+        ):
+            raise PermissionDenied("Edit or Add permission on Marketing is required.")
+
+        org = request.organization
+        group_ids = _parse_id_list(request.data, "group_ids")
+        if not group_ids:
+            return Response({"detail": "Please select at least one Saved Group."}, status=400)
+
+        groups = list(MarketingLeadGroup.objects.filter(organization=org, id__in=group_ids))
+        if not groups:
+            return Response({"detail": "No matching Saved Groups found for this organization."}, status=404)
+
+        resolved_ids: set[int] = set()
+        raw_lead_ids = _parse_id_list(request.data, "lead_ids")
+        if raw_lead_ids:
+            resolved_ids.update(
+                MarketingLead.objects.filter(organization=org, id__in=raw_lead_ids).values_list("id", flat=True)
+            )
+
+        contacts = request.data.get("contacts") or []
+        candidate_lead_ids: list[int] = []
+        if isinstance(contacts, list):
+            for c in contacts:
+                if not isinstance(c, dict):
+                    continue
+                lid = c.get("lead_id")
+                if lid and str(lid).isdigit():
+                    candidate_lead_ids.append(int(lid))
+                    continue
+                em = normalize_valid_email(c.get("email") or "")
+                if not em:
+                    continue
+                lead_obj, _ = MarketingLead.objects.get_or_create(
+                    organization=org,
+                    email=em,
+                    defaults={
+                        "name": (c.get("name") or "")[:180],
+                        "company_name": (c.get("company_name") or "")[:180],
+                        "phone": (c.get("phone") or "")[:40],
+                        "list_name": (c.get("list_name") or "Manual Entry")[:120],
+                        "created_by": request.user,
+                        "updated_by": request.user,
+                    },
+                )
+                resolved_ids.add(lead_obj.id)
+
+        if candidate_lead_ids:
+            resolved_ids.update(
+                MarketingLead.objects.filter(organization=org, id__in=candidate_lead_ids).values_list("id", flat=True)
+            )
+
+        if not resolved_ids:
+            return Response({"detail": "No valid contacts to assign."}, status=400)
+
+        id_list = list(resolved_ids)
+        for grp in groups:
+            grp.leads.add(*id_list)
+
+        updated_groups = self.get_queryset().filter(organization=org, id__in=[g.id for g in groups])
+        return Response(
+            {
+                "ok": True,
+                "contacts_count": len(id_list),
+                "groups_count": len(groups),
+                "groups": MarketingLeadGroupSerializer(updated_groups, many=True).data,
+            }
+        )
 
 
 class MarketingDomainBlockViewSet(ModuleViewSet):

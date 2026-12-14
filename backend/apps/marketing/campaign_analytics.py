@@ -55,6 +55,7 @@ def build_individual_campaign_analytics(camp: MarketingCampaign) -> dict:
     rec_rows = list(
         camp.recipients.values(
             "email",
+            "source",
             "status",
             "delivery_outcome",
             "opened_count",
@@ -177,6 +178,33 @@ def build_individual_campaign_analytics(camp: MarketingCampaign) -> dict:
         })
     domain_breakdown.sort(key=lambda x: -(x["sent"] + x["not_allowed"] + x["bounced"]))
 
+    source_labels = dict(CampaignRecipient.SOURCE_CHOICES)
+    src_stats: dict[str, dict] = {}
+    for r in rec_rows:
+        sk = r.get("source") or CampaignRecipient.SOURCE_LEAD_BOOK
+        sb = src_stats.setdefault(
+            sk,
+            {
+                "source": sk,
+                "label": source_labels.get(sk, sk.replace("_", " ").title()),
+                "targeted": 0,
+                "accepted": 0,
+                "opened": 0,
+                "clicked": 0,
+                "failed": 0,
+            },
+        )
+        sb["targeted"] += 1
+        if r["status"] == CampaignRecipient.STATUS_SENT:
+            sb["accepted"] += 1
+        elif r["status"] == CampaignRecipient.STATUS_FAILED:
+            sb["failed"] += 1
+        if r["opened_count"] > 0:
+            sb["opened"] += 1
+        if r["clicked_count"] > 0:
+            sb["clicked"] += 1
+    source_breakdown = sorted(src_stats.values(), key=lambda x: -x["targeted"])
+
     html_preview = camp.html_snapshot or (camp.template.html_content if camp.template else "")
 
     return {
@@ -196,6 +224,7 @@ def build_individual_campaign_analytics(camp: MarketingCampaign) -> dict:
         },
         "timeline_buckets": timeline_buckets,
         "domain_breakdown": domain_breakdown[:12],
+        "source_breakdown": source_breakdown,
         "tracked_links": CampaignTrackedLinkSerializer(links, many=True).data,
         "top_engaged_recipients": CampaignRecipientSerializer(top_engaged, many=True).data,
         "recent_events": EmailTrackingEventSerializer(recent_events, many=True).data,

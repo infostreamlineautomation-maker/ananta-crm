@@ -14,6 +14,7 @@ import {
   Loader2,
   Mail,
   Plus,
+  RotateCcw,
   Search,
   Send,
   Trash2,
@@ -30,6 +31,7 @@ import {
   MarketingLeadGroupItem,
   MarketingLeadItem,
   MarketingTemplate,
+  RecentLeadImportBatch,
 } from "@/lib/types";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -138,8 +140,13 @@ export function LeadsBookTab({
   const [importHasHeader, setImportHasHeader] = useState(true);
   const [importMapping, setImportMapping] = useState<Record<string, number | null>>({});
   const [importUpdateExisting, setImportUpdateExisting] = useState(true);
+  const [importGroupIds, setImportGroupIds] = useState<number[]>([]);
+  const [importQuickGroupName, setImportQuickGroupName] = useState("");
+  const [creatingImportGroup, setCreatingImportGroup] = useState(false);
   const [importing, setImporting] = useState(false);
   const [lastImportSummary, setLastImportSummary] = useState<LeadImportSummary | null>(null);
+  const [recentImports, setRecentImports] = useState<RecentLeadImportBatch[]>([]);
+  const [revertingBatchId, setRevertingBatchId] = useState<number | null>(null);
 
   // Add / Edit Single Lead modal
   const [leadModalOpen, setLeadModalOpen] = useState(false);
@@ -156,6 +163,9 @@ export function LeadsBookTab({
     notes: "",
   });
   const [savingLead, setSavingLead] = useState(false);
+  const [leadGroupIds, setLeadGroupIds] = useState<number[]>([]);
+  const [leadQuickGroupName, setLeadQuickGroupName] = useState("");
+  const [creatingLeadGroup, setCreatingLeadGroup] = useState(false);
 
   // 1-Click Individual Send modal
   const [directLead, setDirectLead] = useState<MarketingLeadItem | null>(null);
@@ -167,17 +177,19 @@ export function LeadsBookTab({
 
   const loadLists = useCallback(async () => {
     try {
-      const [listsRes, grpRes] = await Promise.all([
+      const [listsRes, grpRes, recRes] = await Promise.all([
         apiFetch<{ total: number; lists: { list_name: string; count: number }[] }>(
           "/api/marketing/leads/lists/"
         ),
         apiFetch<Paginated<MarketingLeadGroupItem> | MarketingLeadGroupItem[]>(
           "/api/marketing/lead-groups/?page_size=200"
         ),
+        apiFetch<RecentLeadImportBatch[]>("/api/marketing/leads/recent-imports/").catch(() => []),
       ]);
       setTotalOrgLeads(listsRes.total || 0);
       setListBuckets(listsRes.lists || []);
       setLeadGroups(Array.isArray(grpRes) ? grpRes : grpRes.results || []);
+      setRecentImports(Array.isArray(recRes) ? recRes : []);
     } catch {}
   }, []);
 
@@ -252,6 +264,8 @@ export function LeadsBookTab({
       setImportMapping(res.mapping || {});
       if (!requestedSheet) {
         setImportListName(file.name.replace(/\.(xlsx|xlsm|xls|csv|txt)$/i, "") || "Imported Leads");
+        setImportGroupIds([]);
+        setImportQuickGroupName("");
       }
       setImportModalOpen(true);
     } catch (err) {
@@ -278,6 +292,9 @@ export function LeadsBookTab({
       fd.append("has_header", String(importHasHeader));
       fd.append("update_existing", String(importUpdateExisting));
       fd.append("mapping", JSON.stringify(importMapping));
+      if (importGroupIds.length > 0) {
+        fd.append("group_ids", JSON.stringify(importGroupIds));
+      }
 
       const summary = await apiFetch<LeadImportSummary>("/api/marketing/leads/import-excel/", {
         method: "POST",
@@ -286,15 +303,195 @@ export function LeadsBookTab({
       setLastImportSummary(summary);
       setImportModalOpen(false);
       setImportFile(null);
+      setImportGroupIds([]);
+      setImportQuickGroupName("");
       setPage(1);
       await Promise.all([loadLeads(), loadLists(), onRefreshWorkspace()]);
       toast.success(
-        `Imported ${summary.created_count} new & updated ${summary.updated_count} leads into "${summary.list_name}".`
+        `Imported ${summary.created_count} new & updated ${summary.updated_count} leads into "${summary.list_name}"${
+          summary.groups_added_count ? ` (${summary.groups_added_count} group${summary.groups_added_count > 1 ? "s" : ""})` : ""
+        }.`
       );
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Excel import failed.");
     } finally {
       setImporting(false);
+    }
+  }
+
+  async function handleQuickCreateGroupForModal(
+    rawName: string,
+    setRawName: (v: string) => void,
+    setSelected: React.Dispatch<React.SetStateAction<number[]>>,
+    setBusy: (v: boolean) => void
+  ) {
+    const trimmed = rawName.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    try {
+      const created = await apiFetch<MarketingLeadGroupItem>("/api/marketing/lead-groups/", {
+        method: "POST",
+        body: JSON.stringify({ name: trimmed }),
+      });
+      setRawName("");
+      setSelected((prev) => (prev.includes(created.id) ? prev : [...prev, created.id]));
+      await Promise.all([loadLists(), onRefreshWorkspace()]);
+      toast.success(`Group "${created.name}" created.`);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not create group.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function renderOptionalGroupsPicker(opts: {
+    title: string;
+    subtitle: string;
+    selectedIds: number[];
+    setSelectedIds: React.Dispatch<React.SetStateAction<number[]>>;
+    quickName: string;
+    setQuickName: (v: string) => void;
+    creating: boolean;
+    setCreating: (v: boolean) => void;
+    className?: string;
+  }) {
+    const {
+      title,
+      subtitle,
+      selectedIds,
+      setSelectedIds,
+      quickName,
+      setQuickName,
+      creating,
+      setCreating,
+      className,
+    } = opts;
+    return (
+      <div className={clsx("rounded-xl border border-border bg-surface-sunken/25 p-3 flex flex-col gap-2", className)}>
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-extrabold text-ink flex items-center gap-1.5">
+              <FolderPlus className="h-3.5 w-3.5 text-primary-600" />
+              {title}
+            </p>
+            <p className="text-[11px] text-ink-muted">{subtitle}</p>
+          </div>
+          {selectedIds.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="text-[11px] font-semibold text-primary-600 hover:underline cursor-pointer shrink-0"
+            >
+              Clear ({selectedIds.length})
+            </button>
+          )}
+        </div>
+
+        <div className="rounded-lg border border-border bg-white max-h-36 overflow-y-auto divide-y divide-border/60">
+          {leadGroups.length === 0 ? (
+            <p className="px-3 py-2 text-xs text-ink-faint">
+              No saved groups yet. You can create one below or skip this step.
+            </p>
+          ) : (
+            leadGroups.map((g) => {
+              const checked = selectedIds.includes(g.id);
+              return (
+                <label
+                  key={g.id}
+                  className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs hover:bg-surface-hover cursor-pointer"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setSelectedIds((prev) =>
+                          checked ? prev.filter((id) => id !== g.id) : [...prev, g.id]
+                        )
+                      }
+                      className="h-3.5 w-3.5 accent-[var(--color-primary-500)]"
+                    />
+                    <span
+                      className="h-2.5 w-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: g.color || "#881337" }}
+                    />
+                    <span className="font-semibold text-ink truncate">{g.name}</span>
+                  </div>
+                  <span className="text-[11px] text-ink-faint shrink-0">
+                    {g.leads_count} lead{g.leads_count === 1 ? "" : "s"}
+                  </span>
+                </label>
+              );
+            })
+          )}
+        </div>
+
+        {canManageGroups && (
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={quickName}
+              onChange={(e) => setQuickName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  handleQuickCreateGroupForModal(quickName, setQuickName, setSelectedIds, setCreating);
+                }
+              }}
+              placeholder="Optional: create a new group and select it..."
+              className="h-8 flex-1 rounded-lg border border-border bg-white px-2.5 text-xs text-ink"
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={creating}
+              disabled={!quickName.trim()}
+              onClick={() => handleQuickCreateGroupForModal(quickName, setQuickName, setSelectedIds, setCreating)}
+            >
+              <Plus className="h-3 w-3" /> New Group
+            </Button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  async function handleRevertImport(batchId: number, fileName?: string, listName?: string) {
+    if (
+      !window.confirm(
+        `Revert Excel upload${fileName ? ` "${fileName}"` : ""}${
+          listName ? ` (list: "${listName}")` : ""
+        }? Newly added leads from this upload will be removed, updated leads restored, and group links undone.`
+      )
+    ) {
+      return;
+    }
+    setRevertingBatchId(batchId);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        file_name: string;
+        list_name: string;
+        deleted_count: number;
+        restored_count: number;
+        unlinked_groups_count: number;
+      }>("/api/marketing/leads/revert-import/", {
+        method: "POST",
+        body: JSON.stringify({ batch_id: batchId }),
+      });
+      if (lastImportSummary?.import_batch_id === batchId) {
+        setLastImportSummary(null);
+      }
+      setSelectedIds([]);
+      await Promise.all([loadLeads(), loadLists(), onRefreshWorkspace()]);
+      toast.success(
+        `Reverted "${res.file_name}": removed ${res.deleted_count} added contact(s) and restored ${res.restored_count} updated.`
+      );
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not revert Excel upload.");
+    } finally {
+      setRevertingBatchId(null);
     }
   }
 
@@ -312,6 +509,7 @@ export function LeadsBookTab({
         tags: lead.tags,
         notes: lead.notes,
       });
+      setLeadGroupIds((lead.groups || []).map((g) => g.id));
     } else {
       setEditingLead(null);
       setLeadForm({
@@ -325,7 +523,9 @@ export function LeadsBookTab({
         tags: "",
         notes: "",
       });
+      setLeadGroupIds([]);
     }
+    setLeadQuickGroupName("");
     setLeadModalOpen(true);
   }
 
@@ -333,16 +533,17 @@ export function LeadsBookTab({
     e.preventDefault();
     setSavingLead(true);
     try {
+      const payload = { ...leadForm, group_ids: leadGroupIds };
       if (editingLead) {
         await apiFetch(`/api/marketing/leads/${editingLead.id}/`, {
           method: "PATCH",
-          body: JSON.stringify(leadForm),
+          body: JSON.stringify(payload),
         });
         toast.success("Lead updated.");
       } else {
         await apiFetch("/api/marketing/leads/", {
           method: "POST",
-          body: JSON.stringify(leadForm),
+          body: JSON.stringify(payload),
         });
         toast.success("Lead added to Contacts Book.");
       }
@@ -690,6 +891,24 @@ export function LeadsBookTab({
               </Button>
             </a>
           )}
+          {(canAdd || canDelete) && recentImports.length > 0 && !lastImportSummary && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={revertingBatchId === recentImports[0].id}
+              onClick={() =>
+                handleRevertImport(
+                  recentImports[0].id,
+                  recentImports[0].file_name,
+                  recentImports[0].list_name
+                )
+              }
+              title={`Revert mistaken upload: ${recentImports[0].file_name} (${recentImports[0].created_count} added)`}
+            >
+              <RotateCcw className="h-3.5 w-3.5 text-amber-600" /> Revert Last Excel
+            </Button>
+          )}
         </div>
 
         {/* Direct Bulk / All Send + Group CTAs */}
@@ -760,16 +979,35 @@ export function LeadsBookTab({
       </Card>
 
       {lastImportSummary && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900 flex items-center justify-between gap-2">
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
           <span>
             <strong>Excel Import Summary ({lastImportSummary.list_name}):</strong>{" "}
             {lastImportSummary.created_count} added · {lastImportSummary.updated_count} updated ·{" "}
             {lastImportSummary.skipped_existing_count} unchanged · {lastImportSummary.suppressed_count}{" "}
             opted-out skipped · {lastImportSummary.invalid_count} invalid ignored.
           </span>
-          <button type="button" onClick={() => setLastImportSummary(null)} className="opacity-70 hover:opacity-100">
-            <X className="h-3.5 w-3.5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {lastImportSummary.import_batch_id && (canAdd || canDelete) && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                loading={revertingBatchId === lastImportSummary.import_batch_id}
+                onClick={() =>
+                  handleRevertImport(
+                    lastImportSummary.import_batch_id!,
+                    recentImports.find((b) => b.id === lastImportSummary.import_batch_id)?.file_name,
+                    lastImportSummary.list_name
+                  )
+                }
+              >
+                <RotateCcw className="h-3.5 w-3.5 text-rose-600" /> Revert This Upload
+              </Button>
+            )}
+            <button type="button" onClick={() => setLastImportSummary(null)} className="opacity-70 hover:opacity-100">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -1209,7 +1447,7 @@ export function LeadsBookTab({
       {importModalOpen && excelPreview && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
           <Card className="w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
-            <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
+            <div className="flex items-center justify-between border-b border-border px-5 py-3.5 gap-3">
               <div>
                 <h3 className="text-sm font-extrabold text-ink">
                   Import Leads from Excel / CSV — {excelPreview.filename}
@@ -1218,12 +1456,52 @@ export function LeadsBookTab({
                   Detected <strong>{excelPreview.total_rows}</strong> data row(s). Map your spreadsheet columns below.
                 </p>
               </div>
-              <button type="button" onClick={() => setImportModalOpen(false)} className="text-ink-faint hover:text-ink">
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => excelInputRef.current?.click()}
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" /> Change File
+                </Button>
+                <button type="button" onClick={() => setImportModalOpen(false)} className="text-ink-faint hover:text-ink">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
             <form onSubmit={handleConfirmExcelImport} className="flex-1 overflow-y-auto p-5 flex flex-col gap-4">
+              {recentImports.length > 0 && (canAdd || canDelete) && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 flex flex-col gap-1.5">
+                  <p className="text-[11px] font-extrabold text-amber-900 flex items-center gap-1.5">
+                    <RotateCcw className="h-3.5 w-3.5 text-amber-700" />
+                    Recent Excel Uploads (Uploaded by mistake? Revert directly here)
+                  </p>
+                  <div className="flex flex-col gap-1 max-h-24 overflow-y-auto">
+                    {recentImports.slice(0, 3).map((b) => (
+                      <div
+                        key={b.id}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-white/90 border border-amber-200/70 px-2.5 py-1 text-[11px]"
+                      >
+                        <span className="text-ink truncate">
+                          <strong>{b.file_name}</strong> → {b.list_name} ({b.created_count} added
+                          {b.updated_count > 0 ? `, ${b.updated_count} updated` : ""})
+                        </span>
+                        <button
+                          type="button"
+                          disabled={revertingBatchId === b.id}
+                          onClick={() => handleRevertImport(b.id, b.file_name, b.list_name)}
+                          className="inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100 shrink-0 cursor-pointer"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          {revertingBatchId === b.id ? "Reverting..." : "Revert"}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-ink-muted mb-1">
@@ -1311,6 +1589,18 @@ export function LeadsBookTab({
                 </div>
               </div>
 
+              {/* Optional Multi-Select Saved Groups List Box */}
+              {renderOptionalGroupsPicker({
+                title: "Add Imported Contacts to Saved Groups (Optional)",
+                subtitle: "Select one or more groups if you want to organize these leads automatically. Not mandatory.",
+                selectedIds: importGroupIds,
+                setSelectedIds: setImportGroupIds,
+                quickName: importQuickGroupName,
+                setQuickName: setImportQuickGroupName,
+                creating: creatingImportGroup,
+                setCreating: setCreatingImportGroup,
+              })}
+
               {/* Sample Rows Preview */}
               {excelPreview.sample_rows.length > 0 && (
                 <div>
@@ -1358,7 +1648,7 @@ export function LeadsBookTab({
       {/* MODAL 2: ADD / EDIT SINGLE CONTACT */}
       {leadModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <Card className="w-full max-w-lg p-5 shadow-xl">
+          <Card className="w-full max-w-lg max-h-[90vh] overflow-y-auto p-5 shadow-xl">
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-sm font-extrabold text-ink">
                 {editingLead ? "Edit Lead Contact" : "Add Lead Contact"}
@@ -1432,6 +1722,19 @@ export function LeadsBookTab({
                   className="h-9 w-full rounded-lg border border-border bg-white px-3 text-xs text-ink"
                 />
               </div>
+
+              {renderOptionalGroupsPicker({
+                title: "Add to Saved Groups (Optional)",
+                subtitle: "Select one or more groups from the list below. Not mandatory.",
+                selectedIds: leadGroupIds,
+                setSelectedIds: setLeadGroupIds,
+                quickName: leadQuickGroupName,
+                setQuickName: setLeadQuickGroupName,
+                creating: creatingLeadGroup,
+                setCreating: setCreatingLeadGroup,
+                className: "sm:col-span-2",
+              })}
+
               <div className="sm:col-span-2 flex justify-end gap-2 pt-2 border-t border-border">
                 <Button type="button" variant="secondary" size="sm" onClick={() => setLeadModalOpen(false)}>
                   Cancel

@@ -241,6 +241,20 @@ class CampaignRecipient(models.Model):
         (OUTCOME_FAILED, "Send Error"),
     ]
 
+    SOURCE_LEAD_GROUP = "lead_group"
+    SOURCE_LEAD_BOOK = "lead_book"
+    SOURCE_CRM_CLIENT = "crm_client"
+    SOURCE_MANUAL = "manual"
+    SOURCE_CSV = "csv"
+
+    SOURCE_CHOICES = [
+        (SOURCE_LEAD_GROUP, "Lead Group"),
+        (SOURCE_LEAD_BOOK, "Leads Book"),
+        (SOURCE_CRM_CLIENT, "CRM Client"),
+        (SOURCE_MANUAL, "Manual Entry"),
+        (SOURCE_CSV, "CSV Upload"),
+    ]
+
     campaign = models.ForeignKey(
         MarketingCampaign,
         on_delete=models.CASCADE,
@@ -249,6 +263,7 @@ class CampaignRecipient(models.Model):
     email = models.EmailField()
     name = models.CharField(max_length=160, blank=True)
     company_name = models.CharField(max_length=200, blank=True)
+    source = models.CharField(max_length=20, choices=SOURCE_CHOICES, default=SOURCE_LEAD_BOOK)
     client = models.ForeignKey(
         "clients.Client",
         null=True,
@@ -634,3 +649,38 @@ class MarketingDomainBlock(models.Model):
 
     def __str__(self):
         return f"{self.organization.slug}: @{self.domain}"
+
+
+class MarketingLeadImportBatch(AuditedModel):
+    """Audit snapshot of an Excel/CSV lead import enabling exact 1-click revert of mistaken uploads."""
+
+    organization = models.ForeignKey(
+        "organizations.Organization",
+        on_delete=models.CASCADE,
+        related_name="marketing_import_batches",
+    )
+    file_name = models.CharField(max_length=255)
+    list_name = models.CharField(max_length=120)
+    created_count = models.PositiveIntegerField(default=0)
+    updated_count = models.PositiveIntegerField(default=0)
+    created_lead_ids = models.JSONField(default=list, blank=True)
+    updated_snapshots = models.JSONField(default=list, blank=True)
+    added_group_links = models.JSONField(default=list, blank=True)
+    reverted_at = models.DateTimeField(null=True, blank=True)
+    reverted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["organization", "reverted_at", "-created_at"], name="mkt_imp_org_rev_idx"),
+        ]
+
+    def __str__(self):
+        state = "reverted" if self.reverted_at else "active"
+        return f"{self.organization.slug}: {self.file_name} -> {self.list_name} ({state})"
